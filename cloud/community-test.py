@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-client = Path(__file__).resolve().parents[1] / "build/pulse-cloud"
+client = Path(__file__).resolve().parents[1] / "build/pulse-cloud-test"
 url = "http://127.0.0.1:" + str(int(os.environ.get("PORT", 8787)))
 owner = os.environ["PULSE_RESULTS_TOKEN"]
 guest = json.loads(os.environ["PULSE_MEMBERS"])["guest"]
@@ -25,7 +25,8 @@ def run(token, *args, ok=True):
 
 def sync(token, folder):
     run(token, "sync", folder)
-    return json.loads((folder / "pulse-history.json").read_text())
+    assert not (folder / "pulse-history.json").exists()
+    return [{"id": line.split()[-1]} for line in run(token, "history").splitlines()]
 
 
 with tempfile.TemporaryDirectory() as d:

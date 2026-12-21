@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
+from datetime import datetime
 import threading
 
 import gi
@@ -72,7 +72,7 @@ def error_text(exc):
 
 class App:
     def __init__(self):
-        self.win = Gtk.Window(title="Pulse 3.2   /   Debian")
+        self.win = Gtk.Window(title="Pulse 3.3   /   Debian")
         self.win.set_default_size(1056, 780)
         self.win.set_icon_from_file(str(s.ROOT / "icon.svg"))
         self.win.connect("delete-event", self.closing)
@@ -116,7 +116,13 @@ class App:
             )
             self.tabs.append(b)
         put(bar, box(), True)
-        self.export_btn = put(bar, button("Export", self.export))
+        self.autosave = s.autosave()
+        self.saving = 0
+        self.cloud_toggle = put(
+            bar, button("Cloud on" if self.autosave else "Cloud off", self.toggle_cloud)
+        )
+        self.cloud_toggle.set_tooltip_text("Turn automatic Cloudflare saving on or off")
+        self.inputs.append(self.cloud_toggle)
         put(self.window, Gtk.Separator())
         scroller = put(self.window, Gtk.ScrolledWindow(), True)
         self.stack = Gtk.Stack()
@@ -142,17 +148,20 @@ class App:
         self.status = put(
             foot,
             label(
-                "Ready   /   All measurements stay local unless you upload them.", "dim"
+                "Runs stay in memory. Select Cloud off to enable encrypted auto-save.",
+                "dim",
             ),
             True,
         )
-        version = put(foot, label("DEBIAN   •   3.2", "accent", 1))
+        version = put(foot, label("DEBIAN   •   3.3", "accent", 1))
         version.set_size_request(150, -1)
         self.update_history()
         self.win.show_all()
         self.show(0)
         self.refresh()
         GLib.timeout_add(1000, self.refresh)
+        if self.autosave:
+            self.load_cloud()
         if os.getenv("PULSE_AUTO_UPDATE") == "1" and self.cloud:
             self.cloud_action("update")
 
@@ -163,13 +172,15 @@ class App:
             b.set_active(i == k)
         self.switching = False
         self.stack.set_visible_child_name(str(i))
-        self.export_btn.set_sensitive(i not in (2, 5))
 
     def key(self, _, event):
         if event.keyval == Gdk.KEY_Escape and self.busy:
             s.cancel()
 
     def closing(self, *args):
+        if self.saving:
+            self.tell("Waiting for Cloudflare. Close again after the save finishes.")
+            return True
         if self.busy:
             self.quitting = True
             s.cancel()
@@ -369,10 +380,9 @@ class App:
                 if r["stopped"]
                 else f"{len(r['errors'])} unavailable   /   Open Results to review measurements."
             )
-            try:
-                s.remember(self.state, r)
-            except OSError as e:
-                self.tell("Could not save history: " + str(e))
+            s.remember(self.state, r)
+            if not r["stopped"] and any(s.metrics(x)[0] for x in r["samples"]):
+                self.save_cloud("suite", r)
             self.update_history()
 
         self.start(
@@ -418,19 +428,10 @@ class App:
         )
         self.result_error = put(page, label("", "warning"))
         row = put(page, box())
-        self.inputs.append(put(row, button("Save PDF…", lambda: self.export(True))))
         self.ref_btn = put(row, button("Use as reference", self.pin))
         self.inputs.append(self.ref_btn)
         self.inputs.append(put(row, button("Import reference…", self.import_reference)))
-        self.upload = put(
-            row, button("Upload medians…", lambda: self.cloud_action("upload"))
-        )
-        self.inputs.append(self.upload)
-        put(
-            row,
-            label("Private service required for upload.", "dim"),
-            True,
-        )
+        put(row, label("References last for this session.", "dim"), True)
 
     def show_results(self, r):
         if not r:
@@ -489,13 +490,11 @@ class App:
     def history(self, page):
         top = put(page, box())
         put(top, label("Run history", "title"), True)
-        self.inputs.append(
-            put(top, button("Sync history…", lambda: self.cloud_action("sync")))
-        )
+        self.inputs.append(put(top, button("Refresh from Cloudflare", self.load_cloud)))
         put(
             page,
             label(
-                "Each component counts equally. Scores are relative to your saved profile reference of 1,000.",
+                "Each component counts equally. Scores are relative to your session reference of 1,000.",
                 "dim",
             ),
         )
@@ -519,7 +518,6 @@ class App:
                 ):
                     return
                 self.state["references"][profile] = reference
-                s.save_state(self.state)
                 self.update_history()
                 self.tell(f"{profile} reference loaded")
         except (OSError, ValueError, csv.Error) as exc:
@@ -530,11 +528,7 @@ class App:
     def pin(self):
         if self.last and any(s.scores(self.last, self.last)):
             self.state["references"][self.last["profile"]] = self.last
-            try:
-                s.save_state(self.state)
-                self.tell("Reference saved")
-            except OSError as exc:
-                self.tell(error_text(exc))
+            self.tell("Reference set for this session")
             self.update_history()
         else:
             self.tell("Complete one full component first.")
@@ -623,6 +617,16 @@ class App:
             text, self.orbit_frames = result
             self.orbit_text.set_text(text)
             self.tell(text)
+            if self.orbit_frames:
+                self.save_cloud(
+                    "orbit",
+                    dict(
+                        time=datetime.now().isoformat(),
+                        height=height,
+                        result=text,
+                        frames=len(self.orbit_frames),
+                    ),
+                )
 
         self.start(
             3, lambda: s.render(height, lambda *a: GLib.idle_add(draw, *a)), finish
@@ -692,6 +696,17 @@ class App:
             text, self.load_rows = result
             show(self.load_rows[-1])
             self.tell(text)
+            if text != "Stopped":
+                self.save_cloud(
+                    "stress",
+                    dict(
+                        time=datetime.now().isoformat(),
+                        mode=mode,
+                        limit=limit,
+                        result=text,
+                        last=self.load_rows[-1],
+                    ),
+                )
 
         self.start(
             4,
@@ -722,14 +737,14 @@ class App:
         put(
             c,
             label(
-                "Automatic downloads require PULSE_AUTO_UPDATE=1, a configured service and a trusted signing key.",
+                "Updates use the built-in Pulse verification key. Use Cloud on or Cloud off to manage auto-save.",
                 "dim",
             ),
         )
         self.update_status = put(
             c,
             label(
-                "Offline by default. Result uploads always require a separate action.",
+                "Cloudflare keeps up to 20 encrypted results per test type after you opt in.",
                 "dim",
             ),
         )
@@ -774,27 +789,82 @@ class App:
         )
         return True
 
-    def cloud_action(self, cmd):
-        if not self.cloud or not os.getenv("PULSE_URL"):
-            self.tell("Cloud service not configured. See the Cloud setup guide.")
+    def toggle_cloud(self):
+        if self.saving:
+            self.tell("Wait for the current save to finish.")
             return
-        report = self.last
-        if cmd == "sync":
-            if not self.confirm(
-                "Sync private history?",
-                f"Send up to 20 saved runs to {os.getenv('PULSE_URL')} and download private summaries? Includes local timestamps, profiles, platform, version and medians. Device names and paths stay local. Nothing is posted to the leaderboard.",
-            ):
+        if not self.autosave and not self.confirm(
+            "Enable automatic Cloudflare saving?",
+            "Future completed suites and Orbit and stress summaries will be encrypted here and saved to Pulse on Cloudflare. Only the latest 20 of each are kept. Your local key is required to read them. No results are saved on disk or shared with the leaderboard. Switch off at any time.",
+        ):
+            return
+        try:
+            s.cloud("autosave", "off" if self.autosave else "on")
+        except OSError as e:
+            self.tell(error_text(e))
+            return
+        self.autosave = not self.autosave
+        self.cloud_toggle.set_label("Cloud on" if self.autosave else "Cloud off")
+        if self.autosave:
+            self.load_cloud()
+        else:
+            self.tell("Cloudflare auto-save off. Future results stay in memory.")
+
+    def load_cloud(self):
+        if not self.autosave:
+            self.tell("Use Cloud off in the top bar to enable Cloudflare history.")
+            return
+
+        def apply(state):
+            if not self.autosave:
                 return
-            self.tell("Syncing private history…")
-        if cmd == "upload":
-            if not report or report["stopped"]:
-                self.tell("Select a completed run first.")
-                return
-            if not self.confirm(
-                "Upload these results?",
-                f"Send profile, platform, app version and test medians to {os.getenv('PULSE_URL')}? No device names or file paths are included.",
-            ):
-                return
+            current = self.state["runs"]
+            seen = {r["date"] for r in current}
+            current.extend(r for r in state["runs"] if r["date"] not in seen)
+            del current[20:]
+            for k, v in state["references"].items():
+                self.state["references"].setdefault(k, v)
+            if not self.last and current:
+                self.last = current[0]
+            self.update_history()
+            self.tell("Cloudflare auto-save on   /   History loaded.")
+
+        def work():
+            state = s.history()
+            try:
+                s.restore(state)
+                GLib.idle_add(apply, state)
+            except (OSError, ValueError) as e:
+                GLib.idle_add(self.tell, "History unavailable. " + str(e))
+
+        self.tell("Loading encrypted history…")
+        threading.Thread(target=work, daemon=True).start()
+
+    def save_cloud(self, kind, data):
+        if not self.autosave:
+            self.tell("In memory only. Enable Cloudflare for future runs.")
+            return
+        self.saving += 1
+        self.tell("Saving to Cloudflare…")
+
+        def finish(msg):
+            self.saving -= 1
+            self.tell(msg)
+
+        def work():
+            try:
+                s.store(kind, data)
+                text = "Saved to Cloudflare   /   " + kind.title()
+            except (OSError, ValueError) as e:
+                text = "Cloudflare save failed. Session only. " + str(e)
+            GLib.idle_add(finish, text)
+
+        threading.Thread(target=work, daemon=False).start()
+
+    def cloud_action(self, cmd):
+        if not self.cloud:
+            self.tell("Install pulse-cloud to check for updates.")
+            return
 
         def show_status(text):
             self.tell(text)
@@ -811,20 +881,14 @@ class App:
                     self.cloud_action("install")
 
         def execute():
-            with tempfile.TemporaryDirectory() as d:
-                args = [self.cloud, cmd]
-                if cmd == "upload":
-                    path = Path(d) / "report.csv"
-                    s.export(report, path)
-                    args.append(str(path))
-                try:
-                    p = subprocess.run(
-                        args, capture_output=True, text=True, timeout=100
-                    )
-                    text = (p.stdout if not p.returncode else p.stderr).strip()
-                except (OSError, subprocess.TimeoutExpired) as e:
-                    text = error_text(e)
-                GLib.idle_add(show_status, text)
+            try:
+                p = subprocess.run(
+                    [self.cloud, cmd], capture_output=True, text=True, timeout=100
+                )
+                text = (p.stdout if not p.returncode else p.stderr).strip()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                text = error_text(e)
+            GLib.idle_add(show_status, text)
 
         threading.Thread(target=execute, daemon=True).start()
 
@@ -857,71 +921,6 @@ class App:
 
         self.tell("Reading SMART data…")
         threading.Thread(target=scan, daemon=True).start()
-
-    def export(self, pdf=False):
-        tab = self.tab
-        if self.busy or not (
-            self.orbit_frames if tab == 3 else self.load_rows if tab == 4 else self.last
-        ):
-            self.tell("Finish a test first.")
-            return
-        if pdf and (not self.cloud or self.last["stopped"]):
-            self.tell("PDF needs a complete suite and pulse-cloud.")
-            return
-        d = Gtk.FileChooserDialog(
-            title="Export measurements",
-            transient_for=self.win,
-            action=Gtk.FileChooserAction.SAVE,
-        )
-        d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
-        d.set_do_overwrite_confirmation(True)
-        d.set_current_name(
-            "Pulse-results.pdf"
-            if pdf
-            else {3: "Pulse-Orbit.csv", 4: "Pulse-Stress.csv"}.get(
-                tab, "Pulse-results.csv"
-            )
-        )
-        try:
-            if d.run() == Gtk.ResponseType.OK:
-                path = d.get_filename()
-                if pdf:
-                    with tempfile.TemporaryDirectory() as folder:
-                        source = Path(folder) / "measurements.csv"
-                        s.export(self.last, source)
-                        p = subprocess.run(
-                            [self.cloud, "pdf", str(source), path],
-                            capture_output=True,
-                            text=True,
-                        )
-                        if p.returncode:
-                            self.tell(p.stderr.strip() or "Cannot save PDF")
-                            return
-                elif tab in (3, 4):
-                    with open(path, "w", newline="") as f:
-                        w = csv.writer(f)
-                        if tab == 3:
-                            w.writerow(["Frame", "Frame_ms"])
-                            w.writerows(enumerate(self.orbit_frames, 1))
-                        else:
-                            w.writerow(
-                                [
-                                    "Seconds",
-                                    "CPU_batches",
-                                    "RAM_passes",
-                                    "GPU_batches",
-                                    "CPU_C",
-                                    "GPU_C",
-                                ]
-                            )
-                            w.writerows(self.load_rows)
-                else:
-                    s.export(self.last, path)
-                self.tell("Saved " + path)
-        except OSError as exc:
-            self.tell(error_text(exc))
-        finally:
-            d.destroy()
 
 
 def launch():

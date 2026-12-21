@@ -1,8 +1,8 @@
 // Keep first installs and the public verification key tied to immutable GitHub objects.
-export const build = 'aa0f866938b8e92e56a2bf7ddbf222b7ba066223';
+export const build = '412e37c59f5fb8252f7c820e087b2d0a9c4e42b2';
 const repo = 'https://github.com/nano11b/pulse-benchmark';
 export const files = 'https://raw.githubusercontent.com/nano11b/pulse-benchmark/' + build;
-const source = repo + '/tree/93727e9fd1e0c535aece3e85f6c7915a7a9ffdb4';
+const source = repo + '/tree/feature/pulse-3.3';
 
 export function homepage() {
   return new Response(`<!doctype html>
@@ -26,15 +26,16 @@ small{display:block;font:14px/1.6 system-ui,sans-serif}footer{margin-top:36px;bo
 <main>
 <header><strong><svg viewBox="0 0 44 34" aria-hidden="true"><path d="M0 17H10L16 3 24 31 31 12 36 17H44"/></svg>Pulse</strong><a href="${source}">Source code ↗</a></header>
 <h1>Benchmark your PC.</h1>
-<p>Measure CPU, graphics, memory and storage performance with Pulse 3.2. Run tests offline, compare past runs and save a PDF report.</p>
+<p>Measure CPU, graphics, memory and storage performance with Pulse 3.3. Run tests offline and compare past runs with encrypted Cloudflare history.</p>
 <section aria-label="Downloads">
-<a href="${files}/Pulse-3.2-Windows-x64.zip"><span>↓</span>Windows x64<small>Windows 10 or 11 · Portable ZIP · 3.1 MiB</small></a>
-<a href="${files}/pulse-benchmark_3.2.0-1_amd64.deb"><span>↓</span>Debian amd64<small>Debian 12 or 13 · DEB · 2.6 MiB</small></a>
+<a href="${files}/Pulse-3.3-Windows-x64.zip"><span>↓</span>Windows x64<small>Windows 10 or 11 · Portable ZIP · 6.1 MiB</small></a>
+<a href="${files}/pulse-benchmark_3.3.0-1_amd64.deb"><span>↓</span>Debian amd64<small>Debian 12 or 13 · DEB · 2.6 MiB</small></a>
 </section>
-<small>Extract the full ZIP on Windows. Both packages are unsigned by the operating system. <a href="${files}/Pulse-3.2-SHA256SUMS.txt">Verify SHA-256 hashes</a></small>
-<h2>Updates and private sync</h2>
-<p>Use this site's origin as <code>PULSE_URL</code>. Check the <a href="${repo}/blob/${build}/Pulse-update-key.txt">public verification key</a> on GitHub before enabling signed updates. History sync and leaderboard access require a private member token. Uploads are optional.</p>
-<footer><a href="${repo}/blob/feature/pulse-3.2/cloud/README.md">Setup guide</a><a href="/health">Service status</a><a href="${repo}/issues">Report an issue</a></footer>
+<small>Extract the full ZIP on Windows. Both packages are unsigned by the operating system. <a href="${files}/Pulse-3.3-SHA256SUMS.txt">Verify SHA-256 hashes</a></small>
+<h2>Private history and verified updates</h2>
+<p>Select <b>Cloud off</b> in Pulse and confirm once to save future runs automatically. Results stay in memory until you opt in. Cloudflare stores up to 20 encrypted records per test type. Keep your device key safe to retain access.</p>
+<p>Pulse 3.3 includes the update address and <a href="${repo}/blob/${build}/Pulse-update-key.txt">public verification key</a>. No account setup is required.</p>
+<footer><a href="${repo}/blob/feature/pulse-3.3/cloud/README.md">Setup guide</a><a href="/health">Service status</a><a href="${repo}/issues">Report an issue</a></footer>
 </main></html>`, {headers: {
     'Content-Type':'text/html; charset=utf-8',
     'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",

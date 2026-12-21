@@ -23,7 +23,30 @@ class SuiteTests(unittest.TestCase):
     def test_import_and_scoring(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "report.csv"
-            s.export(self.report, path)
+            import csv
+
+            with path.open("w") as f:
+                w = csv.writer(f)
+                w.writerow(s.HEADER)
+                for i in range(12):
+                    w.writerow(
+                        [
+                            "2026-01-01",
+                            s.GROUPS[s.GROUP[i]],
+                            s.NAMES[i],
+                            s.UNITS[i],
+                            "11.00000",
+                            10,
+                            12,
+                            11,
+                            "OK",
+                            1,
+                            "Extended",
+                            "Example CPU",
+                            "GPU",
+                            "",
+                        ]
+                    )
             base = s.read_reference(path)
             self.report["samples"][7] = [5.0, 6.0, 5.5]
             self.assertAlmostEqual(s.scores(self.report, base)[4], 1000 * 2 ** (1 / 16))
@@ -41,11 +64,13 @@ class SuiteTests(unittest.TestCase):
         self.assertEqual(s.metrics([1, None, 5]), (None, None))
 
     def test_history_and_cancel(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(s, "STATE", Path(d)):
+        with tempfile.TemporaryDirectory() as d:
             state = s.history()
             for _ in range(21):
                 s.remember(state, self.report)
-            self.assertEqual(len(s.history()["runs"]), 20)
+            self.assertEqual(len(state["runs"]), 20)
+            self.assertEqual(len(s.history()["runs"]), 0)
+            self.assertFalse(hasattr(s, "export"))
             s.cancel()
             self.assertTrue(s.run(["cpu"], False, d)["stopped"])
 

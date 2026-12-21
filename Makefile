@@ -17,3 +17,8 @@ build/pulse-cloud: $(wildcard cloud/client/*.go) cloud/client/go.mod
 	mkdir -p build
 	cd cloud/client && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../build/pulse-cloud .
 deb: build/pulse-cloud
+
+# Test-only binary accepts loopback overrides. Never package this helper.
+build/pulse-cloud-test: $(wildcard cloud/client/*.go) cloud/client/go.mod
+	mkdir -p build
+	cd cloud/client && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.development=yes" -o ../../build/pulse-cloud-test .

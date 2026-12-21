@@ -3,7 +3,7 @@
 # The upload contains one invented test value. Delete it again on exit.
 set -eu
 cd "$(dirname "$0")"
-client=../build/pulse-cloud
+client=../build/pulse-cloud-test
 export PULSE_URL="http://127.0.0.1:${PORT:-8787}"
 set -a
 . ./.dev.vars

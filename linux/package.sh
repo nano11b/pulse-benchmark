@@ -22,7 +22,7 @@ LAUNCHER
 chmod 755 "$dest/usr/bin/pulse-benchmark"
 cat > "$dest/DEBIAN/control" <<CONTROL
 Package: pulse-benchmark
-Version: 3.2.0-1
+Version: 3.3.0-1
 Architecture: amd64
 Section: utils
 Priority: optional
@@ -34,4 +34,4 @@ Description: Local CPU, GPU, memory and storage benchmarks
  Native workloads, a GTK dashboard, a headless runner, reference comparisons,
  and optional signed update checks and private cloud reporting.
 CONTROL
-dpkg-deb --root-owner-group -Zxz --build "$dest" build/pulse-benchmark_3.2.0-1_amd64.deb
+dpkg-deb --root-owner-group -Zxz --build "$dest" build/pulse-benchmark_3.3.0-1_amd64.deb

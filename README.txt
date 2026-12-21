@@ -1,12 +1,14 @@
-Pulse 3.2  |  Windows 10/11 x64
+Pulse 3.3  |  Windows 10/11 x64
 
 Open the portable executable. It is unsigned. No browser, installation, extra
-runtime or administrator access is required. To build, install Zig 0.13.0 on
+runtime or administrator access is required. To build, install Go 1.23+ and Zig 0.13.0 on
 PATH and run build.cmd in this folder. Code uses Win32 and Direct3D directly.
 
 Select test cards, select Quick or Extended, then run the benchmark.
 Tab and Space also work. Escape requests cancellation after the current batch.
-Results shows passes and medians. Export CSV writes the most recent run.
+Results shows passes and medians. No result files or exports are written.
+Select Cloud off once to opt in to automatic saving on Cloudflare. Select
+Cloud on to turn it off. Without consent, runs stay in memory only.
 Close other workloads and use the same power mode, version and settings for
 comparisons. Scores are relative to your chosen reference.
 
@@ -34,10 +36,11 @@ cannot diagnose hardware failure. CPU and GPU names come from the OS.
 Monitor samples system CPU and RAM plus process I/O roughly once per second.
 These are Windows counters, not temperature or power sensors. Graphs keep
 one minute in memory. Process I/O includes cached data and non-disk devices.
-History compares each completed run with its immediate predecessor. It stores
-up to 20 records (timestamp, profile, CPU, GPU, drive letter, medians) in
-%LOCALAPPDATA%\PulseBench\runs21.dat. To reset, close Pulse and delete this
-file. Compare under the same conditions. Missing scores appear as dashes.
+History compares each completed run with its immediate predecessor. With
+consent, the app encrypts the timestamp, profile, CPU, GPU, drive letter and
+medians on this device. History restores the last 20 saved runs. The last
+20 Orbit and stress summaries are saved separately. A failed save has no
+local fallback. Existing local results from earlier versions stay untouched.
 
 Orbit  /  DirectX 12
 Open 3D test, choose 1920x1080, 2560x1440 or 3840x2160 and start.
@@ -55,8 +58,7 @@ reciprocal of the mean duration of the slowest 1% of frames (rounded up).
 P99 is the nearest-rank 99th percentile frame time. The chart groups samples
 by peak duration. Compare the same resolution and display setup across runs.
 This measures Orbit's rendering workload and does not predict game FPS.
-Orbit results stay separate from suite history. On the 3D test tab Export
-CSV saves one row per captured frame. Save before starting another 3D run.
+Orbit results stay separate from suite history. Only summary data is saved.
 
 Stress & stability
 Select CPU, Memory, GPU or Combined. Click duration to cycle 15 seconds,
@@ -83,24 +85,18 @@ Errors, cancellation, and incomplete tests are reported separately. Counts
 are cumulative. Percent rate compares the late and early thirds of sampled
 throughput, excluding boundary intervals. Background work and power management
 also affect rate. A slowdown alone cannot diagnose throttling or failure.
-Export CSV from Stress before the next stress run to keep the sample log.
+Per-sample logs last only until the next session or run.
 
 Scores  /  comparing PCs
 1. With all four cards enabled, click Quick to switch to Extended. Run all 12
    tests. Extended takes the median of three samples, Quick takes one.
 2. Open Scores. Each profile keeps its own 1,000-point reference. The first
    usable run for that profile is pinned unless a reference already exists.
-   On upgrade Pulse first looks for the oldest complete run in local history.
+   On launch Pulse can use the oldest complete run in restored history.
    To change it, select a run in History and click Set as reference. Stay in
    History and use View scores to inspect any saved run against that profile.
-3. To compare machines, choose Export CSV on Results on the reference PC.
-   On the other PC, open Scores and click Import reference CSV. This sets
-   the reference for the imported profile. Run that same profile. The importer
-   accepts original suite CSV files exported by Pulse 2.x and 3.0, and checks
-   units, profile, identifiers and medians. Use files from trusted sources.
-   Pulse cannot verify that someone else's reported hardware or data is true.
-4. Click Test details for each median and point value. Export CSV from Scores
-   produces a comparison report. To share measurements use Results instead.
+3. To compare machines, import a trusted legacy suite CSV from Scores.
+4. Click Test details for individual medians and scores.
 
 A reference result scores 1,000. A higher result is faster on this workload.
 Multiply the measured rate divided by the reference rate by 1,000. For
@@ -113,14 +109,10 @@ Results on different references cannot be compared directly.
 A group requires all its tests and the overall score requires all 12.
 If an initial reference is partial, run all tests and set the complete run
 as reference from History. Stopped runs do not replace the scored run.
-Quick and Extended reference metadata and medians are stored locally in
-%LOCALAPPDATA%\PulseBench\ref3-q.dat and ref3-e.dat. Local history remains
-compatible with 2.1 and later. No imported files are uploaded.
-
-Version 3.2
-
-Extract the whole ZIP. Keep pulse-cloud.exe beside Pulse-3.2.exe. The helper
-also provides offline tools. Pulse starts offline by default.
+Changes to references last for the session. The app extracts its embedded
+helper into %LOCALAPPDATA%\PulseBench. The device key is protected with
+Windows DPAPI under %APPDATA%\PulseBenchmark. Losing the key makes the
+saved history unreadable. Protect your Windows profile.
 
 System > Switch GPU cycles through available hardware adapters for the next
 suite, Orbit or GPU stress run. Temperature readings can cover other GPUs.
@@ -128,15 +120,11 @@ System > SMART health uses smartmontools 7+ if installed. The read-only scan
 shows available temperatures, wear and error information. Restricted devices
 may be unavailable. A passing SMART status cannot guarantee a healthy drive.
 
-Results > Save PDF creates a local one-page report with the machine names,
-time, pass readings and medians. Review it before sharing. Orange medians
-indicate a drop of 10% or more in throughput or a rise of 10% or more in
+Orange medians indicate a drop of 10% or more in throughput or a rise of 10% or more in
 latency versus the median of three to five recent comparable local runs.
 Repeat the test to rule out background activity. Spread reflects variation
 within a single Extended run.
 
-History > Sync history requires a configured service and confirmation. It
-sends private summaries and saves a separate pulse-history.json beside local
-history. To share a single measurement with members or view a leaderboard,
-use pulse-cloud.exe from a terminal. See cloud/README.md for commands and the
-optional Pulse-online.cmd update launcher. No service is configured by default.
+The production address and public verification key are built in. Run
+pulse-cloud.exe check from the extracted ZIP to check for updates.
+See cloud/README.md for retention, deletion and update commands.

@@ -4,6 +4,7 @@ import csv
 import ctypes as c
 from datetime import datetime
 import json
+import subprocess
 import math
 import mmap
 import os
@@ -16,10 +17,6 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parent
-STATE = (
-    Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state")
-    / "pulse-benchmark"
-)
 GROUPS = ("Processor", "Graphics", "Memory", "Storage")
 KEYS = ("cpu", "gpu", "ram", "disk")
 NAMES = (
@@ -220,7 +217,7 @@ def run(groups, extended, folder, progress=lambda *args: None, allow_software=Fa
             pass
     passes = 3 if extended else 1
     report = dict(
-        version="3.2",
+        version="3.3",
         date=datetime.now().isoformat(timespec="seconds"),
         system=info,
         profile="Extended" if extended else "Quick",
@@ -308,60 +305,57 @@ def scores(current, base):
     return out
 
 
-def export(report, path):
-    path = Path(path)
-    if path.suffix.lower() == ".json":
-        path.write_text(json.dumps(report, indent=2) + "\n")
-        return
-    info = report["system"]
-
-    def safe(s):
-        return "'" + s if s.lstrip().startswith(("=", "+", "-", "@")) else s
-
-    with path.open("w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(HEADER)
-        for i, values in enumerate(report["samples"]):
-            if KEYS[GROUP[i]] not in report["selected"]:
-                continue
-            mid, _ = metrics(values)
-            state = "Stopped" if report["stopped"] else "OK" if mid else "Unavailable"
-            nums = [
-                "" if x is None else f"{x:.5f}"
-                for x in [mid] + values + [None] * (3 - len(values))
-            ]
-            w.writerow(
-                [
-                    report["date"],
-                    GROUPS[GROUP[i]],
-                    NAMES[i],
-                    UNITS[i],
-                    *nums,
-                    state,
-                    info["workers"],
-                    report["profile"],
-                    safe(info["cpu"]),
-                    safe(info["gpu"]),
-                    "",
-                ]
-            )
+def cloud(*args, data=None):
+    helper = shutil.which("pulse-cloud")
+    if not helper:
+        raise OSError("Install the matching Pulse helper.")
+    try:
+        p = subprocess.run([helper, *args], input=data, capture_output=True, timeout=18)
+    except subprocess.TimeoutExpired as e:
+        raise OSError("Cloudflare timed out") from e
+    if p.returncode:
+        raise OSError(
+            p.stderr.decode(errors="replace").strip() or "Cloudflare request failed"
+        )
+    return p.stdout
 
 
-def save_state(state):
-    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=STATE, delete=False) as f:
-        json.dump(state, f)
-    os.replace(f.name, STATE / "history.json")
+def autosave():
+    try:
+        return cloud("autosave", "status") == b"on"
+    except OSError:
+        return False
+
+
+def store(kind, result):
+    if kind == "suite":
+        if result["stopped"] or not any(
+            metrics(samples)[0] for samples in result["samples"]
+        ):
+            return False
+        result = dict(result)
+        # Driver and filesystem error text can include local paths.
+        result["errors"] = {k: "Unavailable" for k in result["errors"]}
+    cloud(
+        "store",
+        kind,
+        data=json.dumps(result, separators=(",", ":"), allow_nan=False).encode(),
+    )
+    return True
 
 
 def history():
-    try:
-        state = json.loads((STATE / "history.json").read_text())
-        if isinstance(state["runs"], list) and isinstance(state["references"], dict):
-            return state
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
     return {"runs": [], "references": {}}
+
+
+def restore(state):
+    saved = json.loads(cloud("recall", "suite"))
+    seen = {r["date"] for r in state["runs"]}
+    state["runs"].extend(r for r in saved if r["date"] not in seen)
+    del state["runs"][20:]
+    for r in reversed(state["runs"]):
+        if any(scores(r, r)):
+            state["references"].setdefault(r["profile"], r)
 
 
 def regressions(current, previous):
@@ -408,7 +402,6 @@ def remember(state, r):
     state["runs"] = [r] + state["runs"][:19]
     if any(scores(r, r)):
         state["references"].setdefault(r["profile"], r)
-    save_state(state)
 
 
 def required(mode):

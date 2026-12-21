@@ -2,24 +2,24 @@
 export const release = {
   "windows-amd64": {
     "artifact": "Pulse.exe",
-    "filename": "Pulse-3.2.exe",
+    "filename": "Pulse-3.3.exe",
     "manifest": {
       "platform": "windows-amd64",
-      "version": "3.2.0",
-      "sha256": "5d25085c11c593d855880bc7734b0f16837d77c18e480d54bb86d678db727d83",
-      "size": 195584,
-      "signature": "b4d8f15072cdba65d820e75f5d6de9a00001514ecd00cfa03c33a7abed157e0a931040ec23b46c677f54bfc39c1359321d251c646ab640c533111f6b6e3e3e01"
+      "version": "3.3.0",
+      "sha256": "02c56dfd230332ad47fb9a3319da786dd9d0d6ffa47ba9b25c15145257dadf93",
+      "size": 7611904,
+      "signature": "d73b6e69cf6950986b8f1ea97e0ddd5075dc9fe022b437201a94239a1312ae64704f3bfd86032508c5c81317f2501ee5cc3edcce1a4644f9e9efa07c63e1c20f"
     }
   },
   "linux-amd64": {
     "artifact": "pulse.deb",
-    "filename": "pulse-benchmark_3.2.0-1_amd64.deb",
+    "filename": "pulse-benchmark_3.3.0-1_amd64.deb",
     "manifest": {
       "platform": "linux-amd64",
-      "version": "3.2.0",
-      "sha256": "84b14de75aa547734d2179a7cc43631b7dac7acb5cd857a8c1ce38e9228b7da7",
-      "size": 2720388,
-      "signature": "d4b4f95203be451622bf2df39d693a30bdab96fc38d5b5e32138c8fb8a132d5f33e89348bb7a4fde47d3b5ff44b25a1472e56409f58c572fbb654c0bb63e6404"
+      "version": "3.3.0",
+      "sha256": "e32be63dc8bc6d56b5589cb9854ae616cd8769a38ca8f07baab61536326d0eb5",
+      "size": 2718444,
+      "signature": "791920c55a285d799cd0fd736fc52db9f381f8dfb77cb626a4ab2165758bda9ebdaa8550e89e2cd6db49228e3fc095e7584371c64ac63526eabcef9348480f0f"
     }
   }
 };

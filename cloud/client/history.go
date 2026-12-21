@@ -70,7 +70,7 @@ func syncDir(dir string) error {
 		}
 		inputs = append(inputs, syncedRun{r.Summary, stamp, ""})
 	}
-	msg, err := exchange(dir, inputs)
+	msg, err := exchange(inputs)
 	if err == nil {
 		fmt.Println(msg)
 	}
@@ -101,7 +101,7 @@ func listHistory(ids []string) error {
 	}
 	return nil
 }
-func exchange(dir string, inputs []syncedRun) (string, error) {
+func exchange(inputs []syncedRun) (string, error) {
 	for _, r := range inputs {
 		r.Platform, r.Version = host, version
 		if _, err := time.Parse("2006-01-02T15:04:05", r.Recorded); err != nil || (r.Profile != "Quick" && r.Profile != "Extended") {
@@ -130,32 +130,7 @@ func exchange(dir string, inputs []syncedRun) (string, error) {
 			return "", err
 		}
 	}
-	rows, err := history()
-	if err != nil {
-		return "", err
-	}
-	data, err := json.MarshalIndent(rows, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	temp, err := os.CreateTemp(dir, ".pulse-history-*")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(temp.Name())
-	_, err = temp.Write(data)
-	closeErr := temp.Close()
-	if err != nil {
-		return "", err
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	path := filepath.Join(dir, "pulse-history.json")
-	if err = os.Rename(temp.Name(), path); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%d private summaries saved in %s", len(rows), path), nil
+	return fmt.Sprintf("%d legacy reports sent to Cloudflare", len(inputs)), nil
 }
 
 func number(s string) (int, error) {

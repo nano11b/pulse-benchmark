@@ -579,59 +579,6 @@ static void resultText(const Record &r, int i, wchar_t *buf, bool unit) {
     fmt(buf, 64, v >= 1000 ? L"%.0f%ls%ls" : L"%.2f%ls%ls", v, unit ? L"  " : L"",
         unit ? units[i] : L"");
 }
-static bool csv(const wchar_t *path, const Record &r) {
-  FILE *f = _wfopen(path, L"wb");
-  if (!f)
-    return false;
-  fputs(
-      "\xEF\xBB\xBF"
-      "Date,Group,Test,Unit,Median,Pass 1,Pass 2,Pass 3,Status,Workers,Profile,CPU,GPU,Volume\r\n",
-      f);
-  auto field = [&](const wchar_t *s) {
-    char buf[1024] = {};
-    WideCharToMultiByte(CP_UTF8, 0, s, -1, buf, sizeof(buf), NULL, NULL);
-    fputc('"', f);
-    if (strchr("=+-@", buf[0]) && buf[0])
-      fputc(39, f);
-    for (char *p = buf; *p; p++) {
-      if (*p == '"')
-        fputc('"', f);
-      fputc(*p, f);
-    }
-    fputc('"', f);
-  };
-  for (int i = 0; i < N; i++)
-    if (r.config.enabled[groupOf(i)]) {
-      const wchar_t *fields[] = {r.date, groups[groupOf(i)], jobs[i], units[i]};
-      for (auto s : fields) {
-        field(s);
-        fputc(',', f);
-      }
-      if (r.score(i))
-        fprintf(f, "%.5f", r.score(i));
-      for (double x : r.sample[i]) {
-        fputc(',', f);
-        if (x > 0)
-          fprintf(f, "%.5f", x);
-      }
-      fprintf(f, ",%s,%d,%s,",
-              r.count[i] < r.config.passes ? "Stopped"
-              : r.score(i)                 ? "OK"
-                                           : "Unavailable",
-              sys.workers, r.config.passes == 1 ? "Quick" : "Extended");
-      field(sys.processor);
-      fputc(',', f);
-      field(r.device);
-      fputc(',', f);
-      wchar_t volume[4] = {};
-      if (r.location[1] == L':')
-        wcsncpy(volume, r.location, 2);
-      field(volume);
-      fputs("\r\n", f);
-    }
-  bool ok = !ferror(f);
-  return fclose(f) == 0 && ok;
-}
 static int resolution = 0;
 static constexpr int widths[] = {1920, 2560, 3840}, heights[] = {1080, 1440, 2160};
 static constexpr UINT SCENE_DONE = WM_APP + 5;
@@ -662,18 +609,6 @@ static void startScene() {
     copyText(scene.status, L"Could not start the render thread.");
   }
 }
-static bool exportFrames(const wchar_t *path) {
-  FILE *f = _wfopen(path, L"wb");
-  if (!f)
-    return false;
-  fprintf(f, "Frame,Frame_ms,Width,Height,Mean_FPS,Low_1_percent_FPS,P99_ms\r\n");
-  for (int i = 0; i < scene.frames; i++)
-    fprintf(f, "%d,%.5f,%d,%d,%.3f,%.3f,%.4f\r\n", i + 1, scene.ms[i], scene.width, scene.height,
-            scene.fps, scene.low, scene.slow);
-  bool good = !ferror(f);
-  return !fclose(f) && good;
-}
-
 static unsigned __stdcall burnGpu(void *) {
   double result = gpu(load.seconds, true);
   if (!stopped() && (!result || !InterlockedCompareExchange(batches + 2, 0, 0)))
@@ -767,131 +702,6 @@ static void finishLoad() {
                        : incomplete ? L"Incomplete test"
                                     : L"Completed without a detected mismatch");
   copyText(message, L"Stress test ended");
-}
-static bool exportLoad(const wchar_t *path) {
-  FILE *f = _wfopen(path, L"wb");
-  if (!f)
-    return false;
-  fprintf(f, "Mode,Target_seconds,Limit_C,Elapsed_s,CPU_batches,RAM_passes,GPU_batches,CPU_C,GPU_C,"
-             "Result\r\n");
-  for (int i = 0; i < load.n; i++) {
-    auto &p = load.rows[i];
-    fprintf(f, "%ls,%d,%d,%.3f,%ld,%ld,%ld,", modes[load.mode], load.seconds, load.limit, p.elapsed,
-            p.count[0], p.count[1], p.count[2]);
-    if (p.cpu)
-      fprintf(f, "%d", p.cpu);
-    fputc(',', f);
-    if (p.gpu)
-      fprintf(f, "%d", p.gpu);
-    fprintf(f, ",%ls\r\n", load.state);
-  }
-  bool ok = !ferror(f);
-  return !fclose(f) && ok;
-}
-
-static bool writeScore(const wchar_t *);
-static bool canScore();
-static void exportReport() {
-  wchar_t path[MAX_PATH] = L"Pulse-results.csv";
-  if (tab == 7)
-    copyText(path, L"Pulse-Scores.csv");
-  if (tab == 6)
-    copyText(path, L"Pulse-Stress.csv");
-  if (tab == 5)
-    copyText(path, L"Pulse-Orbit.csv");
-  OPENFILENAMEW o = {};
-  o.lStructSize = sizeof(o);
-  o.hwndOwner = win;
-  o.lpstrFile = path;
-  o.nMaxFile = MAX_PATH;
-  o.lpstrFilter = L"CSV report\0*.csv\0";
-  o.lpstrDefExt = L"csv";
-  o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-  if (GetSaveFileNameW(&o) && !(tab == 7   ? writeScore(path)
-                                : tab == 6 ? exportLoad(path)
-                                : tab == 5 ? exportFrames(path)
-                                           : csv(path, record)))
-    MessageBox(win, L"Unable to write report.", L"Pulse", MB_ICONERROR);
-}
-// Launch the companion by absolute path. Never route user paths through a shell.
-static void companion(int id) {
-  const bool pdf = id == 61;
-  if (id == 63) {
-    wchar_t endpoint[512] = {}, prompt[920];
-    DWORD size = GetEnvironmentVariableW(L"PULSE_URL", endpoint, 512);
-    if (!size || size >= 512 || !GetEnvironmentVariableW(L"PULSE_RESULTS_TOKEN", NULL, 0)) {
-      MessageBox(
-          win,
-          L"Set PULSE_URL and your private PULSE_RESULTS_TOKEN as described in cloud/README.md.",
-          L"Pulse   /   Offline", MB_ICONINFORMATION);
-      return;
-    }
-    fmt(prompt, 920,
-        L"Sync up to 20 saved runs with %ls?\n\nThis sends local timestamps, profiles, version, "
-        L"platform and medians. No hardware names or paths are included. A private summary file "
-        L"will be saved beside local history. Nothing is posted to the leaderboard.",
-        endpoint);
-    if (MessageBox(win, prompt, L"Pulse   /   Sync private history",
-                   MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
-      return;
-  }
-  wchar_t exe[MAX_PATH] = {}, output[MAX_PATH] = L"Pulse-results.pdf", temp[MAX_PATH] = {},
-          dir[MAX_PATH] = {};
-  DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-  if (!n || n >= MAX_PATH || !wcsrchr(exe, L'\\'))
-    return;
-  wcsrchr(exe, L'\\')[1] = 0;
-  if (wcslen(exe) > MAX_PATH - 17)
-    return;
-  wcscat(exe, L"pulse-cloud.exe");
-  if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
-    MessageBox(win, L"Keep pulse-cloud.exe beside Pulse to use reports, SMART and sync.", L"Pulse",
-               MB_ICONINFORMATION);
-    return;
-  }
-  wchar_t args[MAX_PATH * 4];
-  if (pdf) {
-    OPENFILENAMEW o = {};
-    o.lStructSize = sizeof(o);
-    o.hwndOwner = win;
-    o.lpstrFile = output;
-    o.nMaxFile = MAX_PATH;
-    o.lpstrFilter = L"PDF report\0*.pdf\0";
-    o.lpstrDefExt = L"pdf";
-    o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetSaveFileNameW(&o))
-      return;
-    DWORD len = GetTempPathW(MAX_PATH, dir);
-    if (!len || len > MAX_PATH - 16 || !GetTempFileNameW(dir, L"pls", 0, temp) ||
-        !csv(temp, record)) {
-      if (*temp)
-        DeleteFileW(temp);
-      MessageBox(win, L"Unable to prepare the report.", L"Pulse", MB_ICONERROR);
-      return;
-    }
-    fmt(args, MAX_PATH * 4, L"\"%ls\" pdf \"%ls\" \"%ls\"", exe, temp, output);
-  } else
-    fmt(args, MAX_PATH * 4, L"\"%ls\" %ls", exe, id == 63 ? L"sync-window" : L"health-window");
-  STARTUPINFOW si = {};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi = {};
-  bool ok = CreateProcessW(exe, args, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
-  if (ok) {
-    if (pdf) {
-      DWORD code = 1;
-      ok = WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0 &&
-           GetExitCodeProcess(pi.hProcess, &code) && code == 0;
-    }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-  }
-  if (pdf)
-    DeleteFileW(temp);
-  if (!ok)
-    MessageBox(win,
-               L"Could not complete this action. Check pulse-cloud.exe, the measurements and "
-               L"output folder.",
-               L"Pulse", MB_ICONERROR);
 }
 static void chooseFolder() {
   BROWSEINFOW bi = {};
@@ -1134,8 +944,6 @@ static void hardware() {
 }
 static void results() {
   txt(32, 87, 650, 28, white, L"Benchmark results", 1);
-  if (completed && !record.interrupted)
-    button(!busy ? 61 : -1, 587, 89, 160, 41, L"Save PDF");
   button(17, 760, 89, 208, 41, L"View scores  →");
   if (!record.config.passes) {
     txt(33, 140, 900, 17, muted, L"Run a benchmark to see measurements here.");
@@ -1285,35 +1093,9 @@ struct Entry {
 };
 static_assert(sizeof(Entry) == 864 && offsetof(Entry, passes) == 764 &&
                   offsetof(Entry, score) == 768,
-              "Update the history reader in cloud/client/desktop.go");
+              "Keep the encrypted suite layout compatible");
 static Entry history[20];
 static int runs, selected;
-static wchar_t histPath[MAX_PATH];
-static bool persisted;
-static void loadHistory() {
-  wchar_t dir[MAX_PATH] = {};
-  if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, 0, dir)) ||
-      wcslen(dir) > MAX_PATH - 35)
-    return;
-  wcscat(dir, L"\\PulseBench");
-  CreateDirectoryW(dir, NULL);
-  fmt(histPath, MAX_PATH, L"%ls\\runs21.dat", dir);
-  FILE *f = _wfopen(histPath, L"rb");
-  if (!f)
-    return;
-  Entry e;
-  while (runs < 20 && fread(&e, sizeof(e), 1, f) == 1) {
-    if (e.passes != 1 && e.passes != 3)
-      break;
-    e.date[59] = e.processor[159] = e.gpu[159] = 0;
-    for (double &v : e.score)
-      if (!isfinite(v) || v < 0 || v > 1e15)
-        v = 0;
-    history[runs++] = e;
-  }
-  fclose(f);
-  persisted = true;
-}
 static void remember() {
   if (record.interrupted || !completed)
     return;
@@ -1330,22 +1112,11 @@ static void remember() {
   e.passes = plan.passes;
   for (int j = 0; j < N; j++)
     e.score[j] = record.score(j);
-  persisted = false;
-  if (!histPath[0])
-    return;
-  wchar_t temp[MAX_PATH];
-  fmt(temp, MAX_PATH, L"%ls.tmp", histPath);
-  FILE *f = _wfopen(temp, L"wb");
-  if (!f)
-    return;
-  bool wrote = fwrite(history, sizeof(Entry), runs, f) == (size_t)runs;
-  if (!fclose(f) && wrote)
-    persisted = MoveFileExW(temp, histPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 // Ratios only compare identical tests and profiles. All four groups receive
 // equal weight, independent of how many measurements each group contains.
 static Entry bases[2];
-static bool details, volatileBase[2];
+static bool details;
 static int compareIndex;
 static wchar_t scoreNotice[160];
 static double ratio(const Entry &a, const Entry &b, int i) {
@@ -1384,54 +1155,15 @@ static bool usable(const Entry &e) {
       return true;
   return false;
 }
-static bool referencePath(int slot, wchar_t *out) {
-  if (!histPath[0])
-    return false;
-  wcscpy(out, histPath);
-  wchar_t *end = wcsrchr(out, 92);
-  if (!end)
-    return false;
-  wcscpy(end + 1, slot ? L"ref3-e.dat" : L"ref3-q.dat");
-  return true;
-}
-static void pin(const Entry &e) {
-  int slot = e.passes == 3;
-  bases[slot] = e;
-  volatileBase[slot] = true;
-  wchar_t path[MAX_PATH];
-  if (!referencePath(slot, path))
-    return;
-  wchar_t tmp[MAX_PATH];
-  fmt(tmp, MAX_PATH, L"%ls.tmp", path);
-  FILE *f = _wfopen(tmp, L"wb");
-  if (!f)
-    return;
-  bool done = fwrite(&e, sizeof(e), 1, f) == 1;
-  if (!fclose(f) && done &&
-      MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    volatileBase[slot] = false;
-}
+static void pin(const Entry &e) { bases[e.passes == 3] = e; }
 static void initialReferences() {
-  for (int slot = 0; slot < 2; slot++) {
-    wchar_t path[MAX_PATH];
-    if (!referencePath(slot, path))
-      continue;
-    FILE *f = _wfopen(path, L"rb");
-    if (f) {
-      Entry e = {};
-      bool ok = fread(&e, sizeof(e), 1, f) == 1;
-      fclose(f);
-      e.date[59] = e.processor[159] = e.gpu[159] = 0;
-      if (ok && e.passes == (slot ? 3 : 1) && usable(e))
-        bases[slot] = e;
-    }
-  }
   for (int i = runs - 1; i >= 0; i--) {
     const Entry &e = history[i];
     if (!bases[e.passes == 3].passes && usable(e) && overall(e, e))
       pin(e);
   }
 }
+#include "Cloud.h"
 static void afterRun() {
   if (!runs || record.interrupted || !completed)
     return;
@@ -1439,6 +1171,11 @@ static void afterRun() {
   details = false;
   scoreNotice[0] = 0;
   auto &e = history[0];
+  for (double value : e.score)
+    if (value > 0) {
+      startCloud(L"store suite", &e, sizeof(e));
+      break;
+    }
   for (int i = 0; i < N; i++) {
     if (!e.score[i])
       continue;
@@ -1611,57 +1348,6 @@ static void importReference() {
   }
   setReference(e);
 }
-static bool writeScore(const wchar_t *path) {
-  const Entry &a = history[compareIndex], &b = bases[a.passes == 3];
-  if (!b.passes)
-    return false;
-  FILE *f = _wfopen(path, L"wb");
-  if (!f)
-    return false;
-  fputs("Profile,Component,Test,Unit,Current,Reference,Index_1000,Run,Reference_run,Current_CPU,"
-        "Current_GPU,Reference_CPU,Reference_GPU\r\n",
-        f);
-  auto metadata = [&]() {
-    const wchar_t *fields[] = {a.date, b.date, a.processor, a.gpu, b.processor, b.gpu};
-    for (auto s : fields) {
-      char buf[1024] = {};
-      WideCharToMultiByte(CP_UTF8, 0, s, -1, buf, sizeof(buf), nullptr, nullptr);
-      fputs(",\"", f);
-      if (*buf && strchr("=+-@\t\r ", *buf))
-        fputc(39, f);
-      for (auto p = buf; *p; p++) {
-        if (*p == '"')
-          fputc('"', f);
-        fputc(*p, f);
-      }
-      fputc('"', f);
-    }
-    fputs("\r\n", f);
-  };
-  auto profile = a.passes == 1 ? "Quick" : "Extended";
-  for (int i = 0; i < N; i++) {
-    fprintf(f, "%s,%ls,%ls,%ls,", profile, groups[groupOf(i)], jobs[i], units[i]);
-    if (a.score[i])
-      fprintf(f, "%.5f", a.score[i]);
-    fputc(',', f);
-    if (b.score[i])
-      fprintf(f, "%.5f", b.score[i]);
-    fputc(',', f);
-    if (ratio(a, b, i))
-      fprintf(f, "%.3f", 1000 * ratio(a, b, i));
-    metadata();
-  }
-  for (int g = 0; g <= 4; g++) {
-    double score = g == 4 ? overall(a, b) : component(a, b, g);
-    fprintf(f, "%s,%ls,Summary,,,,", profile, g == 4 ? L"Overall" : groups[g]);
-    if (score)
-      fprintf(f, "%.3f", score);
-    metadata();
-  }
-  bool ok = !ferror(f);
-  return !fclose(f) && ok;
-}
-static bool canScore() { return runs && bases[history[compareIndex].passes == 3].passes; }
 static void scorePage() {
   wchar_t t[260];
   txt(32, 88, 345, 27, white, L"Performance scores", 1);
@@ -1763,23 +1449,21 @@ static void scorePage() {
         L"Bars mark 1,000 at the midpoint and cap at 2,000. Dashes indicate missing tests. Compare "
         L"scores using the same reference.");
   }
-  const wchar_t *hint = volatileBase[a.passes == 3]
-                            ? L"Reference is available for this session only."
-                            : L"Use Results to share a suite CSV with another PC. Export here to "
-                              L"save this comparison.";
+  const wchar_t *hint = L"Reference changes last for this session.";
   txt(33, 632, 933, 15, scoreNotice[0] ? accents[3] : muted, scoreNotice[0] ? scoreNotice : hint);
 }
 
 static void past() {
   txt(32, 90, 400, 27, white, L"Run history", 1);
+  txt(32, 637, 728, 14, muted, cloudNotice);
+  button(!busy && !syncing && cloudOn ? 63 : -1, 775, 624, 192, 42, L"Refresh history");
   if (!runs) {
     txt(32, 151, 900, 17, muted,
-        L"Finish a run to save it here. Pulse keeps up to 20 runs locally.");
+        L"Run a suite or enable Cloudflare auto-save to retrieve private history.");
     return;
   }
   wchar_t t[160];
-  fmt(t, 160, L"%d of %d   /   %ls", selected + 1, runs,
-      persisted ? L"Saved locally" : L"Session only");
+  fmt(t, 160, L"%d of %d   /   %ls", selected + 1, runs, cloudOn ? L"Cloud on" : L"Session only");
   txt(33, 131, 640, 15, muted, t);
   button(busy ? -1 : 52, 308, 94, 149, 42, L"View scores");
   button(busy ? -1 : 50, 469, 94, 207, 42, L"Set as reference");
@@ -1821,9 +1505,6 @@ static void past() {
           t, 1, DT_RIGHT);
     }
   }
-  txt(32, 637, 728, 14, muted,
-      L"Green indicates improvement over the prior run. Comparisons require matching profiles.");
-  button(!busy && persisted ? 63 : -1, 775, 624, 192, 42, L"Sync history…");
 }
 
 static void orbit() {
@@ -1895,7 +1576,7 @@ static void orbit() {
     txt(54, 538, 885, 15, muted,
         L"Keep the scene visible. Press Esc to stop. The preview scales to fit your screen.");
     txt(54, 566, 885, 15, muted,
-        L"Use Export CSV on this tab to save individual frame timings after the run.");
+        L"Enable Cloudflare to save completed Orbit summaries automatically.");
   }
   txt(33, 643, 930, 15, muted,
       rendering ? L"Waiting for the 3D test to finish…"
@@ -2019,7 +1700,7 @@ static void paint() {
   for (int j = 0; j < 6; j++)
     stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
   txt(85, 15, 85, 27, white, L"Pulse", 1);
-  txt(166, 24, 70, 13, lime, L"3.2", 1);
+  txt(166, 24, 70, 13, lime, L"3.3", 1);
   const wchar_t *nav[] = {L"Overview", L"System",  L"Results", L"Monitor",
                           L"History",  L"3D test", L"Stress",  L"Scores"};
   for (int i = 0; i < 8; i++) {
@@ -2031,14 +1712,10 @@ static void paint() {
       box(x + 8, 63, 63, 3, lime);
   }
   box(0, 66, W, 1, line);
-  button((tab == 7   ? canScore()
-          : tab == 6 ? load.n > 0
-          : tab == 5 ? hasScene
-                     : completed > 0) &&
-                 !busy
-             ? 7
-             : -1,
-         839, 13, 136, 40, L"Export CSV");
+  button(!busy && !syncing ? 7 : -1, 839, 13, 136, 40,
+         syncing   ? L"Cloud…"
+         : cloudOn ? L"Cloud on"
+                   : L"Cloud off");
   if (!tab)
     dashboard();
   else if (tab == 1)
@@ -2116,8 +1793,10 @@ static void action(int id) {
     chooseGpu((gpuIndex + 1) % gpuCount);
     hasScene = false;
     copyText(message, L"GPU changed. Run again for new measurements.");
-  } else if (id >= 61 && id <= 63 && !busy)
-    companion(id);
+  } else if (id == 62 && !busy)
+    healthWindow();
+  else if (id == 63 && cloudOn && !busy && !syncing)
+    startCloud(L"recall suite");
   else if (id == 50 && !busy && runs)
     setReference(history[selected]);
   else if (id == 51 && !busy)
@@ -2159,11 +1838,8 @@ static void action(int id) {
       extended = !extended;
     if (id == 6)
       chooseFolder();
-    if (id == 7 && (tab == 7   ? canScore()
-                    : tab == 6 ? load.n > 0
-                    : tab == 5 ? hasScene
-                               : completed > 0))
-      exportReport();
+    if (id == 7 && !syncing)
+      toggleCloud();
     if (id >= 10 && id < 14)
       enabled[id - 10] = !enabled[id - 10];
   }
@@ -2175,10 +1851,13 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   switch (m) {
   case WM_CREATE:
     win = w;
-    loadHistory();
-    initialReferences();
+    initCloud();
     sampleSystem();
     SetTimer(w, 1, 1000, NULL);
+    return 0;
+  case CLOUD_DONE:
+    cloudFinished((CloudJob *)b);
+    refresh();
     return 0;
   case TEMPS:
     polling = false;
@@ -2191,6 +1870,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     return 0;
   case STRESS_DONE:
     finishLoad();
+    saveExtras(false);
     if (closing)
       DestroyWindow(w);
     else
@@ -2282,6 +1962,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   case SCENE_DONE:
     busy = rendering = false;
     hasScene = a;
+    saveExtras(true);
     copyText(message, hasScene ? L"Orbit complete" : L"Orbit ended");
     if (closing)
       DestroyWindow(w);
@@ -2289,6 +1970,11 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
       refresh();
     return 0;
   case WM_CLOSE:
+    if (syncing) {
+      MessageBox(win, L"Cloudflare is finishing a request. Close again when it completes.",
+                 L"Pulse", MB_ICONINFORMATION);
+      return 0;
+    }
     if (busy) {
       closing = true;
       InterlockedExchange(&cancel, 1);
@@ -2323,7 +2009,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
   RECT r = {0, 0, px(W), px(H)};
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 3.2   /   PC Benchmark", style, CW_USEDEFAULT,
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 3.3   /   PC Benchmark", style, CW_USEDEFAULT,
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
   if (!w)
     return 1;

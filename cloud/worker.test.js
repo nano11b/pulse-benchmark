@@ -16,8 +16,8 @@ test('public homepage and liveness do not touch the database or disclose credent
   const home = await send('/', env);
   assert.match(home.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/);
   const html = await home.text();
-  assert.match(html, /Pulse-3.2-Windows-x64.zip/);
-  assert.match(html, /pulse-benchmark_3.2.0-1_amd64.deb/);
+  assert.match(html, /Pulse-3.3-Windows-x64.zip/);
+  assert.match(html, /pulse-benchmark_3.3.0-1_amd64.deb/);
   assert.ok(!html.includes(env.PULSE_RESULTS_TOKEN));
   assert.deepEqual(await (await send('/health',env)).json(), {service:'pulse-benchmark',status:'ok'});
 });
@@ -49,4 +49,14 @@ test('public feed pins both platforms and forwards no client headers', async (t)
     const invalid=entry.artifact==='pulse.deb'?'Pulse.exe':'pulse.deb';
     assert.equal((await send(path+invalid)).status,404);
   }
+});
+
+test('device records require a dedicated capability and a bounded sealed body', async () => {
+  assert.equal((await send('/v3/vault/suite')).status,401);
+  assert.equal((await send('/v3/vault/owner')).status,404);
+  const req=new Request('https://example.com/v3/vault/suite',{
+    method:'POST',headers:{Authorization:'Bearer device_'+'a'.repeat(64),'Content-Type':'application/json','Content-Length':'14'},
+    body:'{"clear":true}'});
+  assert.equal((await worker.fetch(req,{})).status,400);
+  assert.equal((await send('/v3/vault/suite',{PRIVATE_LIMIT:{limit:async()=>({success:false})}})).status,429);
 });

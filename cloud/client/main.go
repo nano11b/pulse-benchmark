@@ -26,7 +26,29 @@ import (
 	"time"
 )
 
-const version = "3.2.0"
+const version = "3.3.0"
+const production = "https://pulse-benchmark.labspool.workers.dev"
+const trustedKey = "f3ba592bbf20945bcae410075abcd06d12ee0a61abc969d1a86c8ff65e51a956"
+
+// Only test builds permit a loopback service. Shipping clients have no server
+// or signing-key overrides.
+var development string
+
+func serviceOrigin() string {
+	if development == "yes" {
+		if base := os.Getenv("PULSE_URL"); endpoint(base) && strings.HasPrefix(base, "http://") {
+			return base
+		}
+	}
+	return production
+}
+func verifyKey() string {
+	if serviceOrigin() != production {
+		return os.Getenv("PULSE_UPDATE_KEY")
+	}
+	return trustedKey
+}
+
 const maxSize = 24 << 20
 
 var semver = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
@@ -48,7 +70,7 @@ func (r Release) signed() []byte {
 func (r Release) verify(public string) error {
 	key, e := hex.DecodeString(public)
 	if e != nil || len(key) != ed25519.PublicKeySize {
-		return errors.New("set PULSE_UPDATE_KEY to the trusted Ed25519 public key")
+		return errors.New("invalid update verification key")
 	}
 	sig, e := hex.DecodeString(r.Signature)
 	if e != nil || r.Platform != host || !semver.MatchString(r.Version) || r.Size <= 0 || r.Size > maxSize || !ed25519.Verify(key, r.signed(), sig) {
@@ -123,19 +145,22 @@ func endpoint(base string) bool {
 	return u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost")
 }
 func request(method, path string, data []byte, private bool, limit int) ([]byte, error) {
-	base := strings.TrimRight(os.Getenv("PULSE_URL"), "/")
-	if !endpoint(base) {
-		return nil, errors.New("PULSE_URL must be an HTTPS origin or local loopback URL")
+	token := ""
+	if private {
+		token = os.Getenv("PULSE_RESULTS_TOKEN")
+		if len(token) < 32 {
+			return nil, errors.New("missing private results token")
+		}
 	}
+	return send(method, path, data, token, limit)
+}
+func send(method, path string, data []byte, token string, limit int) ([]byte, error) {
+	base := serviceOrigin()
 	req, e := http.NewRequest(method, base+path, bytes.NewReader(data))
 	if e != nil {
 		return nil, e
 	}
-	if private {
-		token := os.Getenv("PULSE_RESULTS_TOKEN")
-		if len(token) < 32 {
-			return nil, errors.New("missing private results token")
-		}
+	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -163,7 +188,7 @@ func update(mode string) error {
 	if e = json.Unmarshal(data, &r); e != nil {
 		return e
 	}
-	if e = r.verify(os.Getenv("PULSE_UPDATE_KEY")); e != nil {
+	if e = r.verify(verifyKey()); e != nil {
 		return e
 	}
 	if !newer(r.Version, version) {
@@ -288,19 +313,11 @@ func run(args []string) error {
 		if cmd == "history" && len(args) <= 2 {
 			return listHistory(args[1:])
 		}
-		if len(args) == 1 && (cmd == "sync" || cmd == "sync-window" && showMessage != nil) {
-			msg, err := syncDesktop()
-			if cmd == "sync-window" {
-				if err != nil {
-					msg = err.Error()
-				}
-				showMessage("Private history", msg)
-				return nil
-			}
-			if err == nil {
-				fmt.Println(msg)
-			}
-			return err
+		if cmd == "autosave" && len(args) == 2 {
+			return auto(args[1])
+		}
+		if (cmd == "store" || cmd == "recall" || cmd == "erase-cloud") && len(args) == 2 {
+			return vaultCommand(cmd, args[1])
 		}
 		if cmd == "sync" && len(args) == 2 {
 			return syncDir(args[1])
@@ -310,9 +327,6 @@ func run(args []string) error {
 		}
 		if cmd == "share" || cmd == "hide" || cmd == "forget" {
 			return sharing(args)
-		}
-		if cmd == "pdf" && len(args) == 3 {
-			return pdf(args[1], args[2])
 		}
 		if len(args) == 1 && (cmd == "health" || cmd == "health-window" && showMessage != nil) {
 			msg, err := health()
@@ -373,7 +387,7 @@ func run(args []string) error {
 			return e
 		}
 	}
-	return errors.New("usage: pulse-cloud sync [DIR] | history [ID] | share ID TEST MODEL | board TEST PROFILE | hide ID | forget ID | health | pdf CSV OUTPUT.pdf | check | update | install | preview CSV | upload CSV | list | delete ID | keygen SEED | sign SEED PLATFORM VERSION FILE PUBLIC_DIR")
+	return errors.New("usage: pulse-cloud autosave on|off|status | recall suite|orbit|stress | erase-cloud suite|orbit|stress | sync DIR | history [ID] | share ID TEST MODEL | board TEST PROFILE | hide ID | forget ID | health | check | update | install | preview CSV | upload CSV | list | delete ID | keygen SEED | sign SEED PLATFORM VERSION FILE PUBLIC_DIR")
 }
 func main() {
 	if err := run(os.Args[1:]); err != nil {

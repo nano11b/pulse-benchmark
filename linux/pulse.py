@@ -9,7 +9,7 @@ import suite as s
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Pulse 3.2 for Debian")
+    parser = argparse.ArgumentParser(description="Pulse 3.3 for Debian")
     parser.add_argument(
         "--run", action="store_true", help="run the suite without a desktop"
     )
@@ -20,13 +20,13 @@ def main():
     parser.add_argument(
         "--folder", default=Path.home(), type=Path, help="storage test directory"
     )
-    parser.add_argument("--output", type=Path, help="save a .csv or .json report")
+
     parser.add_argument(
         "--allow-software",
         action="store_true",
         help="allow software GL for diagnostics",
     )
-    parser.add_argument("--version", action="version", version="Pulse 3.2.0")
+    parser.add_argument("--version", action="version", version="Pulse 3.3.0")
     parser.add_argument(
         "--list-gpus", action="store_true", help="list EGL devices and exit"
     )
@@ -55,12 +55,25 @@ def main():
     if set(groups) - set(s.KEYS):
         parser.error("Unknown test. Choose cpu,gpu,ram,disk.")
     signal.signal(signal.SIGINT, lambda *_: s.cancel())
+    state = s.history()
+    enabled = s.autosave()
+    if enabled:
+        try:
+            s.restore(state)
+        except (OSError, ValueError) as e:
+            print("Could not load Cloudflare history", e, file=sys.stderr)
     r = s.run(groups, args.extended, args.folder, allow_software=args.allow_software)
-    r["regressions"] = s.regressions(r, s.history()["runs"])
-    if args.output:
-        s.export(r, args.output)
+    s.remember(state, r)
+    failed = False
+    if enabled and not r["stopped"]:
+        try:
+            if s.store("suite", r):
+                print("Saved to Cloudflare", file=sys.stderr)
+        except OSError as e:
+            print("Cloudflare save failed", e, file=sys.stderr)
+            failed = True
     print(json.dumps(r, indent=2))
-    return 130 if r["stopped"] else 2 if r["errors"] else 0
+    return 130 if r["stopped"] else 3 if failed else 2 if r["errors"] else 0
 
 
 if __name__ == "__main__":

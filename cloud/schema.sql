@@ -26,3 +26,14 @@ CREATE TABLE IF NOT EXISTS shared (
   FOREIGN KEY(account,run) REFERENCES history(account,id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS board ON shared(platform,profile,version,test,value);
+
+-- v3 only stores sealed records. The account is a digest of a device capability.
+CREATE TABLE IF NOT EXISTS vault (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  account TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  item TEXT NOT NULL,
+  sealed TEXT NOT NULL,
+  UNIQUE(account,kind,item)
+);
+CREATE INDEX IF NOT EXISTS vault_recent ON vault(account,kind,seq DESC);

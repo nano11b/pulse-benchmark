@@ -1,3 +1,4 @@
+import {vault} from './vault.js';
 // Version 1 remains owner-only. Version 2 uses separate member histories.
 import {homepage,files} from './homepage.js';
 import {release} from './release.js';
@@ -52,11 +53,12 @@ export default {
         'Cache-Control':'no-cache', 'X-Content-Type-Options':'nosniff'
       }});
     }
-    if (env.PRIVATE_LIMIT && (path.startsWith('/v2/') || path.startsWith('/v1/results'))) {
+    if (env.PRIVATE_LIMIT && (path.startsWith('/v3/') || path.startsWith('/v2/') || path.startsWith('/v1/results'))) {
       const key = req.headers.get('CF-Connecting-IP') || 'local';
       const {success} = await env.PRIVATE_LIMIT.limit({key});
       if (!success) return json({error:'Too many requests'},429);
     }
+    if (path.startsWith('/v3/')) return vault(req,env,path);
     if (path.startsWith("/v2/")) return community(req,env,new URL(req.url));
     const route = /^\/v1\/results(?:\/([0-9a-f-]{36}))?$/.exec(path);
     if (!route) return json({error:'Unknown route'},404);

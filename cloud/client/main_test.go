@@ -3,10 +3,8 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,6 +44,8 @@ func TestPrivateFields(t *testing.T) {
 	}
 }
 func TestUpdate(t *testing.T) {
+	development = "yes"
+	defer func() { development = "" }()
 	dir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", dir)
 	t.Setenv("PULSE_RESULTS_TOKEN", strings.Repeat("X", 32))
@@ -55,7 +55,7 @@ func TestUpdate(t *testing.T) {
 	src := filepath.Join(dir, "fixture")
 	os.WriteFile(seed, priv.Seed(), 0600)
 	os.WriteFile(src, []byte("fixture"), 0600)
-	if err := sign(seed, host, "3.2.1", src, dir); err != nil {
+	if err := sign(seed, host, "3.3.1", src, dir); err != nil {
 		t.Fatal(err)
 	}
 	fs := http.FileServer(http.Dir(dir))
@@ -78,7 +78,7 @@ func TestUpdate(t *testing.T) {
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "v1", "updates", host, "manifest.json"))
 	var r Release
-	if json.Unmarshal(data, &r) != nil || r.Version != "3.2.1" {
+	if json.Unmarshal(data, &r) != nil || r.Version != "3.3.1" {
 		t.Fatal("release metadata")
 	}
 }
@@ -99,47 +99,43 @@ func TestHealth(t *testing.T) {
 		t.Fatal(ata)
 	}
 }
-func TestPDF(t *testing.T) {
-	dir := t.TempDir()
-	src, dst := filepath.Join(dir, "sample.csv"), filepath.Join(dir, "sample.pdf")
-	csv := "Date,Group,Test,Unit,Median,Pass 1,Pass 2,Pass 3,Status,Workers,Profile,CPU,GPU,Volume\n2026-10-15T08:05:05,Processor,Single thread,M iter/s,5,5,,,OK,4,Quick,CPU (Test),GPU,PRIVATE_VOLUME\n"
-	if err := os.WriteFile(src, []byte(csv), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := pdf(src, dst); err != nil {
-		t.Fatal(err)
-	}
-	buf, err := os.ReadFile(dst)
-	if err != nil || !strings.HasPrefix(string(buf), "%PDF-") || !strings.Contains(string(buf), `CPU \(Test\)`) || strings.Contains(string(buf), "PRIVATE_VOLUME") {
-		t.Fatal("bad PDF")
-	}
-	if pdf(src, src) == nil {
-		t.Fatal("overwriting source")
+func TestProductionPins(t *testing.T) {
+	t.Setenv("PULSE_URL", "https://example.org")
+	t.Setenv("PULSE_UPDATE_KEY", "untrusted")
+	if serviceOrigin() != production || verifyKey() != trustedKey {
+		t.Fatal("production override")
 	}
 }
-
-func TestNativeHistories(t *testing.T) {
-	b := make([]byte, 864)
-	for i, ch := range "2026-03-12   08:05:05" {
-		b[2*i] = byte(ch)
+func TestConsentAndEncryption(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if consent() || vaultCommand("store", "suite") == nil {
+		t.Fatal("default must be off")
 	}
-	copy(b[120:], "PRIVATE_CPU")
-	binary.LittleEndian.PutUint32(b[764:], 3)
-	binary.LittleEndian.PutUint64(b[768:], math.Float64bits(7))
-	win, err := windowsHistory(b)
-	if err != nil || len(win) != 1 {
+	if err := auto("on"); err != nil {
 		t.Fatal(err)
 	}
-	linux, err := linuxHistory([]byte(`{"runs":[{"date":"2026-03-12T08:05:05","profile":"Extended","system":{"cpu":"PRIVATE_CPU"},"samples":[[6,8,7],[null,1,2]]}]}`))
-	if err != nil || len(linux) != 1 {
+	key, err := deviceKey(false)
+	if err != nil || !consent() {
 		t.Fatal(err)
 	}
-	one, _ := json.Marshal(win)
-	two, _ := json.Marshal(linux)
-	if string(one) != string(two) || strings.Contains(string(one), "PRIVATE") || *win[0].Values[0] != 7 || win[0].Values[1] != nil {
-		t.Fatalf("%s %s", one, two)
+	a, _ := openVault(key)
+	b, _ := openVault(make([]byte, 32))
+	first, _ := a.seal("suite", []byte("private"))
+	again, _ := a.seal("suite", []byte("private"))
+	if first.Item != again.Item || first.Sealed == again.Sealed || strings.Contains(first.Sealed, "private") {
+		t.Fatal("sealing")
 	}
-	if _, err := windowsHistory(b[:860]); err == nil {
-		t.Fatal("truncated record accepted")
+	if d, e := a.decode("suite", first); e != nil || string(d) != "private" {
+		t.Fatal("roundtrip")
+	}
+	if _, e := b.decode("suite", first); e == nil {
+		t.Fatal("wrong key accepted")
+	}
+	if _, e := a.decode("orbit", first); e == nil {
+		t.Fatal("kind not checked")
+	}
+	if err := auto("off"); err != nil || consent() {
+		t.Fatal("opt out")
 	}
 }

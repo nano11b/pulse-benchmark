@@ -1,4 +1,4 @@
-# Pulse 3.2 for Debian
+# Pulse 3.3 for Debian
 
 Built for Debian 12 or 13 on amd64. Tested on Debian 13. The native C++ engine
 shares CPU and memory kernels with Windows. The desktop is GTK 3. No browser
@@ -9,7 +9,7 @@ or Wine is needed. Use a regular user account after installation.
 From the directory containing the package, run
 
 ```sh
-sudo apt install ./pulse-benchmark_3.2.0-1_amd64.deb
+sudo apt install ./pulse-benchmark_3.3.0-1_amd64.deb
 pulse-benchmark
 ```
 
@@ -21,14 +21,14 @@ The package also adds Pulse Benchmark to the application menu. Use
 ```sh
 pulse-benchmark --list-gpus
 pulse-benchmark --run --gpu 0 --tests gpu
-pulse-benchmark --run --output results.csv
-pulse-benchmark --run --extended --tests cpu,ram --output results.json
+pulse-benchmark --run
+pulse-benchmark --run --extended --tests cpu,ram
 pulse-benchmark --run --tests disk --folder /mnt/my-drive
 ```
 
 The CLI writes detailed JSON to stdout. Exit codes are 0 for success, 2 for
-unavailable tests or invalid arguments, and 130 for interruption. Use Ctrl+C
-or Esc in the desktop. The CLI does not modify desktop history.
+unavailable tests or invalid arguments, 3 for a failed save, and 130 for interruption. Use Ctrl+C
+or Esc in the desktop. The CLI and desktop use the same auto-save setting.
 
 Use an index from `--list-gpus`. The default of -1 follows the system renderer.
 The System tab also selects the GPU for compute, Orbit and stress tests.
@@ -66,9 +66,15 @@ Unavailable counters are omitted. Back up important data independently.
 
 ## Results and privacy
 
-History retains the last 20 desktop runs under
-`$XDG_STATE_HOME/pulse-benchmark` or `~/.local/state/pulse-benchmark`. Reference
-scores use a separate baseline for Quick and Extended. Each profile's first
+Select **Cloud off** to opt in or run `pulse-cloud autosave on`. This
+enables encrypted Cloudflare storage of the last 20 suite runs and 20
+summaries each of Orbit and stress tests. **Cloud on** or
+`pulse-cloud autosave off` disables it. Without consent new results remain
+in memory. If a save fails, Pulse does not create a local copy. The private
+key under `$XDG_CONFIG_HOME/PulseBenchmark` (default
+`~/.config/PulseBenchmark`) is necessary to decrypt history. Protect it.
+Existing legacy files stay untouched. Reference selections last one session.
+Reference scores use a separate baseline for Quick and Extended. Each profile's first
 usable run establishes 1,000 points. Use Results to change it or import an
 original Pulse suite CSV. Select History to see component scores. A complete
 overall score needs all 12 tests. Groups have equal weight. Latency is inverted.
@@ -79,18 +85,9 @@ by at least 10% relative to the median of three to five recent comparable
 desktop runs. Hover over highlighted medians for details. The CLI prints the
 same warnings in `regressions`, keyed by zero-based test index.
 
-**Results → Save PDF** creates a one-page suite report. The command-line
-equivalent is `pulse-cloud pdf results.csv results.pdf`. **History → Sync history**
-asks before sending saved summaries including timestamps. A separate private
-`pulse-history.json` is downloaded beside history. Leaderboard sharing is a
-separate command in the cloud guide.
-
-Results exports CSV by default or JSON when the file name ends in .json.
-Files can contain CPU and GPU descriptions. Orbit and Stress each export
-their own time series. Cloud checks require explicit configuration. The upload
-button sends only numeric medians and profile, platform and version after
-confirmation. See the [cloud guide](../cloud/README.md) or the installed
-`/usr/share/doc/pulse-benchmark/Cloud.md`.
+There are no local exports. The updater uses a pinned public key and
+production URL. Use `pulse-cloud check` or the System tab. See
+`/usr/share/doc/pulse-benchmark/Cloud.md` for privacy and deletion.
 
 ## Build from source
 

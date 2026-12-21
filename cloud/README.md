@@ -1,38 +1,51 @@
 # Pulse Cloud
 
-[Download Pulse](https://pulse-benchmark.labspool.workers.dev/) · [Service status](https://pulse-benchmark.labspool.workers.dev/health) · [Release checksums](https://github.com/nano11b/pulse-benchmark/blob/aa0f866938b8e92e56a2bf7ddbf222b7ba066223/Pulse-3.2-SHA256SUMS.txt)
+[Download Pulse](https://pulse-benchmark.labspool.workers.dev/) · [Service status](https://pulse-benchmark.labspool.workers.dev/health)
 
-The public Worker serves a download page and signed update feeds. D1 history,
-uploads and the member leaderboard require authentication. There is no open
-registration. The desktop apps stay offline until configured.
+## Automatic saving in 3.3
 
-## Connect to the public updater
-
-Check the [verification key](https://github.com/nano11b/pulse-benchmark/blob/aa0f866938b8e92e56a2bf7ddbf222b7ba066223/Pulse-update-key.txt)
-on GitHub before enabling updates. These commands affect the current shell.
-They do not send your benchmark results or install anything.
-
-In PowerShell from the extracted Windows ZIP, run
-
-```powershell
-$env:PULSE_URL = "https://pulse-benchmark.labspool.workers.dev"
-$env:PULSE_UPDATE_KEY = "f3ba592bbf20945bcae410075abcd06d12ee0a61abc969d1a86c8ff65e51a956"
-.\pulse-cloud.exe check
-```
-
-On Debian, run
+Use **Cloud off** in the top bar and confirm once. **Cloud on** turns the
+feature off. The following helper commands also work from a terminal. On
+Windows, use `.\pulse-cloud.exe` from the ZIP directory.
 
 ```sh
-export PULSE_URL=https://pulse-benchmark.labspool.workers.dev
-export PULSE_UPDATE_KEY=f3ba592bbf20945bcae410075abcd06d12ee0a61abc969d1a86c8ff65e51a956
-pulse-cloud check
+pulse-cloud autosave status
+pulse-cloud autosave on
+pulse-cloud autosave off
 ```
 
-Set `PULSE_AUTO_UPDATE=1` in the same shell before launching
-`Pulse-online.cmd` or `pulse-benchmark` for automatic checks and verified
-downloads. Use the full ZIP for the Windows helper and launcher. A member
-token is only needed for results features. Keep tokens private and remove
-them from your environment before switching service origins.
+Opt-in applies to future completed runs for the current OS user. It does
+not upload previous results. The app restores suites at launch and through
+History. Use `pulse-cloud recall orbit` or `pulse-cloud recall stress` to
+inspect the encrypted summaries after local decryption. Each type retains
+20 entries. To permanently clear remote records while enabled, use
+`pulse-cloud erase-cloud suite`, `pulse-cloud erase-cloud orbit` or
+`pulse-cloud erase-cloud stress`. Exit and reopen to clear in-memory history.
+Turning auto-save off leaves existing remote data and the local key intact.
+
+Pulse generates a random device secret on opt-in and derives separate
+authentication, identity and AES-256-GCM encryption keys. The app stores
+the key and consent flag under %APPDATA%\PulseBenchmark on Windows
+(DPAPI-protected key) or ~/.config/PulseBenchmark on Linux (user-only file,
+honors XDG_CONFIG_HOME). Losing the key means losing access to the data.
+No account setup or shared credentials are needed. Other devices have
+separate histories. References are session-only. Existing local reports
+from older versions are left alone. There are no local result exports.
+
+Cloudflare receives encrypted data, a device capability over HTTPS,
+record identifiers, category and network metadata. The database stores
+a digest of the capability. Records include time, hardware and benchmark
+measurements inside the encrypted payload. No private results are posted
+to a leaderboard. A failed upload stays in memory for the session with no
+disk queue. D1 access for the original owner and member APIs remains separate.
+
+## Check for updates
+
+Run `pulse-cloud check`. The official client pins
+`https://pulse-benchmark.labspool.workers.dev` and the
+[public key](https://github.com/nano11b/pulse-benchmark/blob/aa0f866938b8e92e56a2bf7ddbf222b7ba066223/Pulse-update-key.txt).
+Changing PULSE_URL or PULSE_UPDATE_KEY cannot redirect the production
+helper. The private signing seed belongs only on the publisher's machine.
 
 ## Build the helper
 
@@ -58,107 +71,23 @@ npx wrangler d1 execute pulse-results --local --file=schema.sql
 npm run dev -- --ip 127.0.0.1 --port 8787
 ```
 
-Run client commands from a second shell. The helper accepts HTTPS origins
-or HTTP on localhost, 127.0.0.1 and ::1. It rejects redirects. Do not send
-credentials over a non-local plain HTTP connection.
+For local tests, build `make build/pulse-cloud-test` from the repository
+root. Only that test binary accepts a loopback HTTP endpoint. In `cloud/`
+run `npm test` and `python3 vault-test.py`. For legacy compatibility tests
+run `sh local-test.sh` and `(set -a; . ./.dev.vars; set +a; python3 community-test.py)`
+with a fresh local database. The latter requires PULSE_MEMBERS to be a JSON
+object containing a guest key with its own test token.
 
-## Original owner uploads
+## Older owner and member APIs
 
-Set `PULSE_URL` and a random `PULSE_RESULTS_TOKEN` with at least 32 characters
-only on your own devices. Keep the token out of source, executables, distributed
-archives and shell history. It grants read, write and delete access to every
-result on the original owner-only API. Never distribute it to app users.
-
-For a local trial in `cloud/`, use the generated .dev.vars and an original suite
-CSV exported from Results on the same platform as the client.
-
-```sh
-export PULSE_URL=http://127.0.0.1:8787
-set -a; . ./.dev.vars; set +a
-../build/pulse-cloud preview /path/to/results.csv
-../build/pulse-cloud upload /path/to/results.csv
-../build/pulse-cloud list
-../build/pulse-cloud delete RUN_UUID
-```
-
-Preview is offline. Upload is always explicit. The four transmitted fields
-are the client version and platform, run profile and a 12-position array
-of medians, with null for missing values. The order follows the Results table.
-Server time and an ID are added. There are no file paths, CPU/GPU names or
-raw samples in the payload. A deployed provider would also see network
-metadata. Data remains in D1 until deleted. List returns the latest 100.
-This original upload route is owner-only and separate from synchronized history.
-
-## Private history and member comparisons
-
-Use a fresh, random token for each member. The owner credential also works
-for this API. To create a test guest in a new local setup, append this line
-once from Bash in `cloud/` and restart Wrangler. Keep .dev.vars private.
-
-```sh
-printf 'PULSE_MEMBERS=\x27{"guest":"%s"}\x27\n' "$(openssl rand -hex 32)" >> .dev.vars
-```
-
-The Worker accepts `PULSE_MEMBERS` as a secret JSON object mapping stable
-account names to distinct random tokens of at least 32 characters. Use unique
-names of 1–40 ASCII letters, digits, underscores or hyphens. The name
-`owner` is reserved. Never reassign a name to another person. Give each
-client only their own token as `PULSE_RESULTS_TOKEN` and the service origin
-as `PULSE_URL`. The Worker operator has database access. This setup is for a
-small trusted group and does not provide public registration.
-
-After setting those variables, start Pulse and choose **History → Sync history**.
-It reads up to 20 saved desktop runs. The helper sends medians, profile,
-platform, helper version and local run timestamp without timezone. Names,
-paths, worker counts, drive health and raw samples stay local. Repeating a
-sync deduplicates identical summaries. All private summaries download to
-`pulse-history.json` in the desktop history directory, separate from local
-scoring. Sync does not reconstruct missing samples or replace references.
-
-The following examples assume `pulse-cloud` is on PATH. On Windows use
-`.\pulse-cloud.exe` in PowerShell from the extracted folder. Replace RUN_ID
-with the 64-character ID shown by `history`.
-
-```sh
-pulse-cloud sync
-pulse-cloud history
-pulse-cloud history RUN_ID
-pulse-cloud share RUN_ID 1 "Example CPU"
-pulse-cloud board 1 Quick
-pulse-cloud hide RUN_ID
-pulse-cloud forget RUN_ID
-```
-
-- `sync DIRECTORY` uses only the regular CSV files in that directory and
-  replaces its `pulse-history.json`. Choose a dedicated folder of completed
-  suite CSVs from the same platform. An empty folder only downloads. Both
-  sync modes label summaries with the syncing helper's platform and version.
-- `share` explicitly exposes one selected median, the model label you type,
-  test, platform, version and profile to other members. Use a generic model
-  name with no personal information. Re-sharing replaces your prior entry
-  for that test, platform, version and profile. Boards show the top 100
-  self-reported results for the client's platform and version. They are
-  unverified and cannot be used to infer population percentiles.
-- Tests 1–12 follow Results order. They are single thread, multi-thread,
-  integer mix, shader compute, RAM read, write, copy, latency, sequential
-  read, sequential write, 4 KiB read and 4 KiB write. Lower latency ranks
-  higher. Choose Quick or Extended with matching capitalization.
-- `hide` removes all shares for the run. `forget` deletes the remote private
-  summary and its shares. Local copies remain. Syncing the original run
-  again recreates its private record. It never reshares it automatically.
-
-### Local verification
-
-Use an empty local development database with the test guest above. Build
-the helper first. With Wrangler running on loopback, in `cloud/` run
-
-```sh
-sh local-test.sh
-(set -a; . ./.dev.vars; set +a; python3 community-test.py)
-```
-
-The tests exercise both APIs using synthetic values. Set PORT if using a port
-other than 8787.
+The v1 upload, list and delete commands require an owner PULSE_RESULTS_TOKEN.
+The v2 history, sync, share, hide, forget and board commands use an owner or
+invited member token. For members, the Worker accepts a PULSE_MEMBERS secret
+mapping unique account names to distinct high-entropy random tokens of 32+
+characters. Set only the individual token on a member's device. These
+commands do not access the encrypted v3 history. `sync DIRECTORY` imports
+legacy suite CSVs and no longer writes a local cache. Sharing a legacy result
+with `share ID TEST MODEL` is explicit. Only members can read the board.
 
 ## Signed update feed
 
@@ -169,8 +98,8 @@ seed for later updates.
 
 ```sh
 ../build/pulse-cloud keygen ~/pulse-release.seed
-../build/pulse-cloud sign ~/pulse-release.seed linux-amd64 3.2.0 ../build/pulse-benchmark_3.2.0-1_amd64.deb public
-../build/pulse-cloud sign ~/pulse-release.seed windows-amd64 3.2.0 ../Pulse-3.2.exe public
+../build/pulse-cloud sign ~/pulse-release.seed linux-amd64 3.3.0 ../build/pulse-benchmark_3.3.0-1_amd64.deb public
+../build/pulse-cloud sign ~/pulse-release.seed windows-amd64 3.3.0 ../Pulse-3.3.exe public
 ```
 
 The command writes a platform-specific manifest and artifact under
@@ -179,8 +108,8 @@ version to the actual build version. Bump the client version in main.go
 when packaging a new release. The per-file limit is 24 MiB. Restart local
 Wrangler after adding new files if needed.
 
-Give clients the public key independently of the Worker. Set `PULSE_UPDATE_KEY`
-to its hex text and `PULSE_URL` to the Worker origin. No result token is needed.
+For a private fork, replace production and trustedKey in client/main.go
+with your own origin and public key and rebuild both clients.
 Only newer versions for the client's platform are accepted. The Ed25519
 signature covers platform, version, byte length and SHA-256. Downloads are
 verified before being moved to the user's cache. Unsigned or modified files
@@ -194,10 +123,9 @@ Windows Authenticode or a Debian archive signature.
   If your desktop lacks a package handler, run `sudo apt install /absolute/path/to/pulse.deb`
   with the verified path. No background elevation or silent system installation.
 - Set `PULSE_AUTO_UPDATE=1` to check and download automatically on Debian GUI
-  startup or when using the Windows Pulse-online.cmd launcher. The launcher prompts before starting a verified update. Direct Windows
-  executable launches and headless benchmark runs stay offline. The current
-  executable is preserved for rollback. The Windows feed carries the app
-  executable only. Use the full ZIP for the matching helper and launcher.
+  startup or when using the Windows Pulse-online.cmd launcher. The launcher prompts before starting a verified update. Automatic updates and result saving are independent choices.
+  The Windows update executable embeds the matching helper. Use the ZIP
+  for the standalone command line tools.
 
 ## Deploy your own public Worker
 
