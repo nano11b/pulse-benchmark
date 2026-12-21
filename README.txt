@@ -1,22 +1,32 @@
-Pulse 1.0 | Windows 10 or 11, x64
-Extract Pulse.exe and double-click it. No installation or administrator access is needed.
-This build is unsigned. The source is included for review.
+Pulse 2.0  |  Windows 10/11 x64
 
-Close background apps and use a consistent power mode. Select cards to enable
-or disable tests, click Quick run to switch duration, then Run benchmark.
-Stop takes effect between batches. Export report saves the last run as text.
+Open the portable executable. It is unsigned. No browser, installation, extra
+runtime or administrator access is required. To build, install Zig 0.13.0 on
+PATH and run build.cmd in this folder. Code uses Win32 and Direct3D directly.
 
-Higher throughput is better. Compare only the same tests and settings.
-CPU measures single-threaded double-precision Mandelbrot iterations.
-GPU uses the default hardware Direct3D 11 adapter at feature level 11.0.
-Each 4-component vector goes through 64 arithmetic rounds. Synchronization
-is included. This measures compute throughput, not game FPS.
-Memory measures 64 MiB copies between two buffers, counting bytes copied once.
-Storage writes and reads a temporary file in the Windows temp folder using
-4 MiB unbuffered requests with write-through. The file is deleted on close.
-Allow 128 MiB free for Quick or 512 MiB for Extended. Device caches may affect results.
-Unavailable means the test could not run, for example due to driver support,
-allocation failure or filesystem restrictions. This is not a health diagnostic.
+Select test cards, select Quick or Extended, then run the benchmark.
+Tab and Space also work. Escape requests cancellation after the current batch.
+Results shows passes and medians. Export CSV writes the most recent run.
+Close other workloads and use the same power mode, version and settings for
+comparisons. No global scores are estimated.
 
-Optional build from source with Zig 0.13.0 on PATH:
-zig cc -target x86_64-windows-gnu -O2 -s -Wall -municode -Wl,--subsystem,windows Pulse.c -o Pulse.exe -lgdi32 -luser32 -ld3d11 -lcomdlg32 -ladvapi32
+Quick takes one 1-second compute sample. Extended uses three 2-second samples.
+CPU measures double-precision Mandelbrot iterations using one worker or up to
+64 logical processors. Integer mix counts dependent xorshift32 updates on
+the same multi-worker configuration. CPU and memory use warm-up batches.
+GPU measures 64-round float4 shader throughput, including synchronization,
+using the first non-software DXGI adapter and Direct3D 11 feature level 11.
+Memory uses 64 MiB blocks, single-threaded. Copy counts bytes once. Latency
+uses a randomized chain of dependent loads, one per cache line. Caches matter.
+Lower latency is better. All other metrics favor higher results.
+
+Choose a writable folder on the desired local volume. Each storage pass writes
+and reads an exclusive file (128 MiB Quick, 512 MiB Extended) in 4 MiB blocks
+and performs 128 or 512 random 4 KiB reads and writes at queue depth one.
+The file uses unbuffered write-through I/O and delete-on-close. Allow at least
+32 MiB extra free. Avoid repeated runs on flash storage with limited endurance.
+Hardware caches, sync overhead and filesystem behavior affect measurements.
+
+Unavailable can indicate driver, allocation, space or filesystem constraints.
+An interrupted run can have fewer samples. Results are for comparison and
+cannot diagnose hardware failure. CPU and GPU names come from the OS.

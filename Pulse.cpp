@@ -1,0 +1,1059 @@
+#define UNICODE
+#define _UNICODE
+#define CINTERFACE
+#define COBJMACROS
+#include <windows.h>
+#include <commdlg.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dxgi.h>
+#include <shlobj.h>
+#include <process.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <math.h>
+#include <emmintrin.h>
+#include <stdarg.h>
+
+constexpr int MiB = 1024 * 1024, N = 12;
+#define DROP(x)                                                                                    \
+  if (x)                                                                                           \
+  IUnknown_Release((IUnknown *)x)
+using u32 = uint32_t;
+using u64 = uint64_t;
+static LARGE_INTEGER freq;
+static double now() {
+  LARGE_INTEGER t;
+  QueryPerformanceCounter(&t);
+  return (double)t.QuadPart / freq.QuadPart;
+}
+static volatile LONG cancel;
+static bool stopped() { return InterlockedCompareExchange(&cancel, 0, 0) != 0; }
+static u32 random32(u32 &x) {
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  return x;
+}
+static void fmt(wchar_t *out, int size, const wchar_t *format, ...) {
+  va_list va;
+  va_start(va, format);
+  _vsnwprintf_s(out, size, _TRUNCATE, format, va);
+  va_end(va);
+}
+template <int size> static void copyText(wchar_t (&out)[size], const wchar_t *s) {
+  fmt(out, size, L"%ls", s);
+}
+struct Machine {
+  wchar_t processor[160], motherboard[160], bios[120], capacity[120], cores[120], gpu[160],
+      location[MAX_PATH], volume[160];
+  int workers;
+  IDXGIAdapter1 *adapter;
+} sys;
+
+static void registry(const wchar_t *key, const wchar_t *name, wchar_t *dst, DWORD bytes) {
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, NULL, dst, &bytes) !=
+          ERROR_SUCCESS ||
+      !*dst)
+    wcscpy(dst, L"Unknown");
+}
+static void checkVolume() {
+  wchar_t root[MAX_PATH] = {}, fs[40] = {};
+  ULARGE_INTEGER freeBytes = {}, total = {};
+  if (GetVolumePathNameW(sys.location, root, MAX_PATH) &&
+      GetDiskFreeSpaceExW(sys.location, &freeBytes, &total, NULL)) {
+    GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, fs, 40);
+    fmt(sys.volume, 160, L"%ls   %ls    /    %.1f GiB free of %.1f GiB", root, fs,
+        freeBytes.QuadPart / (1024. * MiB), total.QuadPart / (1024. * MiB));
+  } else
+    copyText(sys.volume, L"Choose a writable folder");
+}
+static void detect() {
+  registry(L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString",
+           sys.processor, sizeof(sys.processor));
+  const wchar_t *key = L"HARDWARE\\DESCRIPTION\\System\\BIOS";
+  registry(key, L"BaseBoardProduct", sys.motherboard, sizeof(sys.motherboard));
+  registry(key, L"BIOSVersion", sys.bios, sizeof(sys.bios));
+  DWORD threads = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), size = 0;
+  sys.workers = threads > 64 ? 64 : threads ? threads : 1;
+  GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &size);
+  BYTE *info = (BYTE *)malloc(size);
+  int cores = 0;
+  if (info && GetLogicalProcessorInformationEx(
+                  RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)info, &size)) {
+    for (DWORD off = 0; off < size;) {
+      auto *p = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(info + off);
+      if (!p->Size)
+        break;
+      cores++;
+      off += p->Size;
+    }
+  }
+  free(info);
+  if (cores)
+    fmt(sys.cores, 120, L"%d cores    /    %lu logical processors    /    %d workers", cores,
+        threads, sys.workers);
+  else
+    fmt(sys.cores, 120, L"%lu logical processors    /    %d workers", threads, sys.workers);
+  MEMORYSTATUSEX mem = {};
+  mem.dwLength = sizeof(mem);
+  GlobalMemoryStatusEx(&mem);
+  fmt(sys.capacity, 120, L"%.1f GiB usable physical memory", mem.ullTotalPhys / (1024. * MiB));
+  copyText(sys.gpu, L"No hardware adapter detected");
+  IDXGIFactory1 *factory = nullptr;
+  if (SUCCEEDED(CreateDXGIFactory1(IID_IDXGIFactory1, (void **)&factory))) {
+    for (UINT i = 0;; i++) {
+      IDXGIAdapter1 *a = nullptr;
+      if (FAILED(IDXGIFactory1_EnumAdapters1(factory, i, &a)))
+        break;
+      DXGI_ADAPTER_DESC1 desc = {};
+      if (SUCCEEDED(IDXGIAdapter1_GetDesc1(a, &desc)) &&
+          !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+        sys.adapter = a;
+        fmt(sys.gpu, 160, L"%ls   /   %.1f GiB dedicated", desc.Description,
+            desc.DedicatedVideoMemory / (1024. * MiB));
+        break;
+      }
+      DROP(a);
+    }
+    DROP(factory);
+  }
+  DWORD n = GetTempPathW(MAX_PATH, sys.location);
+  if (!n || n > MAX_PATH - 48)
+    sys.location[0] = 0;
+  checkVolume();
+}
+
+static HWND win;
+static constexpr UINT STEP = WM_APP + 1, RESULT = WM_APP + 2, DONE = WM_APP + 3;
+static const wchar_t *groups[] = {L"Processor", L"Graphics", L"Memory", L"Storage"};
+static const int beginAt[] = {0, 3, 4, 8, 12};
+static const wchar_t *jobs[] = {
+    L"Single thread", L"Multi-thread", L"Integer mix", L"Shader compute",  L"Read",
+    L"Write",         L"Copy",         L"Latency",     L"Sequential read", L"Sequential write",
+    L"4 KiB read",    L"4 KiB write"};
+static const wchar_t *units[] = {L"M iter/s", L"M iter/s", L"M ops/s", L"M vectors/s",
+                                 L"GB/s",     L"GB/s",     L"GB/s",    L"ns",
+                                 L"MB/s",     L"MB/s",     L"IOPS",    L"IOPS"};
+static int groupOf(int i) { return i < 3 ? 0 : i < 4 ? 1 : i < 8 ? 2 : 3; }
+struct Plan {
+  bool enabled[4];
+  int passes, blocks;
+  double seconds;
+};
+static Plan plan;
+static volatile unsigned sink;
+struct Worker {
+  HANDLE start;
+  double *deadline;
+  bool integer;
+  u64 count;
+  double finish;
+  unsigned checksum;
+};
+static unsigned __stdcall runThread(void *param) {
+  Worker &w = *(Worker *)param;
+  WaitForSingleObject(w.start, INFINITE);
+  unsigned input = 2148437;
+  do {
+    if (w.integer) {
+      for (int j = 0; j < 131072; j++)
+        random32(input);
+      w.count += 131072;
+    } else {
+      u64 batch = 0;
+      double shift = (random32(input) & 15) * .00001;
+      for (int i = 0; i < 16384; i++) {
+        double u = (i % 128) / 43. - 2 + shift, v = (i >> 7) / 64. - 1, x = 0, y = 0;
+        int n = 0;
+        while (n < 100 && x * x + y * y < 4) {
+          double tmp = x * x - y * y + u;
+          y = 2 * x * y + v;
+          x = tmp;
+          n++;
+        }
+        batch += n;
+      }
+      w.count += batch;
+    }
+    w.finish = now();
+  } while (w.finish < *w.deadline && !stopped());
+  w.checksum = input;
+  return 0;
+}
+static double cpu(int task, double duration) {
+  Worker workers[64] = {};
+  HANDLE handles[64] = {};
+  int n = task == 0 ? 1 : sys.workers;
+  HANDLE gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!gate)
+    return 0;
+  int created = 0;
+  double deadline = 0;
+  for (int j = 0; j < n; j++) {
+    workers[j] = {gate, &deadline, task == 2, 0, 0, 0};
+    handles[j] = (HANDLE)_beginthreadex(NULL, 0, runThread, workers + j, 0, NULL);
+    if (!handles[j])
+      break;
+    created++;
+  }
+  double start = now(), finish = start;
+  deadline = start + duration;
+  SetEvent(gate);
+  u64 total = 0;
+  for (int i = 0; i < created; i++) {
+    WaitForSingleObject(handles[i], INFINITE);
+    CloseHandle(handles[i]);
+    total += workers[i].count;
+    sink = workers[i].checksum;
+    if (workers[i].finish > finish)
+      finish = workers[i].finish;
+  }
+  CloseHandle(gate);
+  return n == created && finish > start ? total / 1e6 / (finish - start) : 0;
+}
+struct Pages {
+  BYTE *ptr;
+  explicit Pages(size_t size)
+      : ptr((BYTE *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {}
+  ~Pages() {
+    if (ptr)
+      VirtualFree(ptr, 0, MEM_RELEASE);
+  }
+};
+static double memory(int task, double duration) {
+  const int bytes = 64 * MiB;
+  Pages pages(2 * bytes);
+  if (!pages.ptr)
+    return 0;
+  BYTE *a = pages.ptr, *b = a + bytes;
+  memset(a, 42, bytes);
+  memset(b, 21, bytes);
+  u32 index = 0;
+  if (task == 7) {
+    // Insert each cache line after a random predecessor to form one cycle.
+    u32 seed = 4637, *chain = (u32 *)a;
+    chain[0] = 0;
+    for (u32 i = 1; i < bytes / 64; i++) {
+      u32 p = (random32(seed) % i) * 16;
+      chain[16 * i] = chain[p];
+      chain[p] = 16 * i;
+    }
+  }
+  void *(*volatile cp)(void *, const void *, size_t) = memcpy;
+  void *(*volatile fill)(void *, int, size_t) = memset;
+  auto batch = [&](unsigned n) {
+    if (task == 4) {
+      const volatile __m128i *src = (const volatile __m128i *)((n % 2) ? a : b);
+      __m128i x = _mm_setzero_si128(), y = x;
+      for (int j = 0; j < bytes / 16; j += 2) {
+        x = _mm_add_epi64(x, src[j]);
+        y = _mm_add_epi64(y, src[j + 1]);
+      }
+      sink = _mm_cvtsi128_si32(_mm_add_epi64(x, y));
+    } else if (task == 5)
+      fill(n % 2 ? a : b, n, bytes);
+    else if (task == 6)
+      cp(n % 2 ? a : b, n % 2 ? b : a, bytes);
+    else {
+      u32 *chain = (u32 *)a;
+      for (int j = 0; j < 65536; j++)
+        index = chain[index];
+      sink = index;
+    }
+  };
+  batch(0);
+  unsigned n = 0;
+  double start = now(), dt;
+  do {
+    batch(++n);
+    dt = now() - start;
+  } while (dt < duration && !stopped());
+  return task == 7 ? dt * 1e9 / (n * 65536.) : n * (double)bytes / 1e9 / dt;
+}
+static double gpu(double duration) {
+  if (!sys.adapter)
+    return 0;
+  double result = 0;
+  ID3D11Device *dev = NULL;
+  ID3D11DeviceContext *ctx = NULL;
+  ID3D11ComputeShader *shader = NULL;
+  ID3D11Buffer *buf = NULL, *stage = NULL;
+  ID3D11UnorderedAccessView *view = NULL;
+  ID3DBlob *code = NULL;
+  HMODULE dll = LoadLibraryExW(L"d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (!dll)
+    return 0;
+  pD3DCompile compile = (pD3DCompile)GetProcAddress(dll, "D3DCompile");
+  auto execute = [&]() {
+    D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    const char *src = "RWStructuredBuffer<float4> dst:register(u0); [numthreads(256,1,1)] void "
+                      "main(uint3 id:SV_DispatchThreadID){float4 "
+                      "x=frac(float(id.x)*float4(.013,.021,.033,.057)); [unroll] for(int "
+                      "i=0;i<64;i++)x=frac(x*x.wxyz+float4(.713,.509,.327,.911));dst[id.x]=x;}";
+    if (!compile || FAILED(compile(src, strlen(src), NULL, NULL, NULL, "main", "cs_5_0",
+                                   D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, NULL)))
+      return;
+    if (FAILED(D3D11CreateDevice((IDXGIAdapter *)sys.adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0,
+                                 &level, 1, D3D11_SDK_VERSION, &dev, NULL, &ctx)))
+      return;
+    if (FAILED(ID3D11Device_CreateComputeShader(dev, code->lpVtbl->GetBufferPointer(code),
+                                                code->lpVtbl->GetBufferSize(code), NULL, &shader)))
+      return;
+    D3D11_BUFFER_DESC desc = {4 * MiB,
+                              D3D11_USAGE_DEFAULT,
+                              D3D11_BIND_UNORDERED_ACCESS,
+                              0,
+                              D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+                              16};
+    if (FAILED(ID3D11Device_CreateBuffer(dev, &desc, NULL, &buf)))
+      return;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.NumElements = 262144;
+    if (FAILED(ID3D11Device_CreateUnorderedAccessView(dev, (ID3D11Resource *)buf, &ud, &view)))
+      return;
+    D3D11_BUFFER_DESC sd = {16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    if (FAILED(ID3D11Device_CreateBuffer(dev, &sd, NULL, &stage)))
+      return;
+    ID3D11DeviceContext_CSSetShader(ctx, shader, NULL, 0);
+    ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &view, NULL);
+    double start = 0, dt = 0;
+    int n = 0;
+    do {
+      for (int i = 0; i < 8; i++)
+        ID3D11DeviceContext_Dispatch(ctx, 1024, 1, 1);
+      D3D11_BOX box = {0, 0, 0, 16, 1, 1};
+      ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)stage, 0, 0, 0, 0,
+                                                (ID3D11Resource *)buf, 0, &box);
+      D3D11_MAPPED_SUBRESOURCE mapped;
+      if (FAILED(
+              ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)stage, 0, D3D11_MAP_READ, 0, &mapped)))
+        return;
+      sink = *(unsigned *)mapped.pData;
+      ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)stage, 0);
+      if (!start)
+        start = now();
+      else {
+        n++;
+        dt = now() - start;
+      }
+    } while (dt < duration && !stopped());
+    if (dt > 0)
+      result = n * 8. * 262144 / 1e6 / dt;
+  };
+  execute();
+  DROP(stage);
+  DROP(view);
+  DROP(buf);
+  DROP(shader);
+  DROP(ctx);
+  DROP(dev);
+  DROP(code);
+  FreeLibrary(dll);
+  return result;
+}
+// Each file is created exclusively and removed by Windows when its handle closes.
+struct TempFile {
+  HANDLE file = INVALID_HANDLE_VALUE;
+  Pages pages{4 * MiB};
+  u32 seed = 19;
+  bool open() {
+    if (!sys.location[0] || !pages.ptr)
+      return false;
+    ULARGE_INTEGER freeBytes = {};
+    if (!GetDiskFreeSpaceExW(sys.location, &freeBytes, NULL, NULL) ||
+        freeBytes.QuadPart < (plan.blocks * 4 + 32) * MiB)
+      return false;
+    wchar_t path[MAX_PATH];
+    fmt(path, MAX_PATH, L"%lspulse-%lu-%llu.tmp", sys.location, GetCurrentProcessId(),
+        GetTickCount64());
+    u32 *data = (u32 *)pages.ptr;
+    for (int i = 0; i < MiB; i++)
+      data[i] = random32(seed);
+    file = CreateFileW(path, GENERIC_WRITE | GENERIC_READ | DELETE, 0, NULL, CREATE_NEW,
+                       FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH,
+                       NULL);
+    return file != INVALID_HANDLE_VALUE;
+  }
+  ~TempFile() {
+    if (file != INVALID_HANDLE_VALUE)
+      CloseHandle(file);
+  }
+  double test(int task) {
+    if (file == INVALID_HANDLE_VALUE)
+      return 0;
+    bool random = task >= 10, read = task % 2 == 0;
+    int count = random ? plan.blocks * 4 : plan.blocks;
+    DWORD size = random ? 4096 : 4 * MiB;
+    LARGE_INTEGER pos = {};
+    if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN))
+      return 0;
+    double begin = now();
+    for (int j = 0; j < count; j++) {
+      if (stopped())
+        return 0;
+      if (random) {
+        pos.QuadPart = (random32(seed) % (plan.blocks * 1024)) * 4096LL;
+        if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN))
+          return 0;
+      }
+      DWORD n = 0;
+      auto *data = (u32 *)pages.ptr;
+      if (read) {
+        data[0] = ~(u32)j;
+        if (!ReadFile(file, data, size, &n, NULL) || (!random && data[0] != (u32)j))
+          return 0;
+      } else {
+        data[0] = j;
+        if (!WriteFile(file, data, size, &n, NULL))
+          return 0;
+      }
+      if (n != size)
+        return 0;
+    }
+    if (!read && !FlushFileBuffers(file))
+      return 0;
+    double dt = now() - begin;
+    return dt > 0 ? (random ? count : count * size / 1e6) / dt : 0;
+  }
+};
+static unsigned __stdcall benchmark(void *) {
+  for (int pass = 0; pass < plan.passes && !stopped(); pass++) {
+    TempFile disk;
+    bool writable = false;
+    int order[] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 8, 10, 11};
+    for (int i : order) {
+      if (stopped())
+        break;
+      if (!plan.enabled[groupOf(i)])
+        continue;
+      SendMessage(win, STEP, i, pass);
+      double v = 0;
+      if (i < 3) {
+        cpu(i, .12);
+        if (!stopped())
+          v = cpu(i, plan.seconds);
+      } else if (i == 3)
+        v = gpu(plan.seconds);
+      else if (i < 8)
+        v = memory(i, plan.seconds);
+      else {
+        if (i == 9) {
+          writable = disk.open();
+          if (writable) {
+            v = disk.test(i);
+            writable = v > 0;
+          }
+        } else if (writable)
+          v = disk.test(i);
+      }
+      if (!stopped())
+        SendMessage(win, RESULT, i, (LPARAM)&v);
+    }
+  }
+  PostMessage(win, DONE, 0, 0);
+  return 0;
+}
+struct Record {
+  double sample[N][3];
+  int count[N];
+  Plan config;
+  wchar_t date[60], location[MAX_PATH], device[160];
+  bool interrupted;
+  double score(int job) const {
+    int n = count[job];
+    if (!n || sample[job][0] <= 0)
+      return 0;
+    double x = sample[job][0], y = sample[job][1], z = sample[job][2];
+    if (n == 1)
+      return x;
+    if (y <= 0)
+      return 0;
+    if (n == 2)
+      return (x + y) * .5;
+    if (z <= 0)
+      return 0;
+    return x > y ? (z > x ? x : z < y ? y : z) : (z > y ? y : z < x ? x : z);
+  }
+};
+static Record record;
+static bool busy, closing, extended, enabled[4] = {true, true, true, true};
+static int tab, active = -1, completed, total, passIndex;
+static double startTime;
+static wchar_t message[128] = L"Ready to benchmark";
+static void resultText(const Record &r, int i, wchar_t *buf, bool unit) {
+  double v = r.score(i);
+  const wchar_t *fallback = r.count[i]                                      ? L"Unavailable"
+                            : r.interrupted && r.config.enabled[groupOf(i)] ? L"Stopped"
+                                                                            : L"—";
+  if (!v)
+    fmt(buf, 64, L"%ls", fallback);
+  else
+    fmt(buf, 64, v >= 1000 ? L"%.0f%ls%ls" : L"%.2f%ls%ls", v, unit ? L"  " : L"",
+        unit ? units[i] : L"");
+}
+static bool csv(const wchar_t *path, const Record &r) {
+  FILE *f = _wfopen(path, L"wb");
+  if (!f)
+    return false;
+  fputs(
+      "\xEF\xBB\xBF"
+      "Date,Group,Test,Unit,Median,Pass 1,Pass 2,Pass 3,Status,Workers,Profile,CPU,GPU,Volume\r\n",
+      f);
+  auto field = [&](const wchar_t *s) {
+    char buf[1024] = {};
+    WideCharToMultiByte(CP_UTF8, 0, s, -1, buf, sizeof(buf), NULL, NULL);
+    fputc('"', f);
+    if (strchr("=+-@", buf[0]) && buf[0])
+      fputc(39, f);
+    for (char *p = buf; *p; p++) {
+      if (*p == '"')
+        fputc('"', f);
+      fputc(*p, f);
+    }
+    fputc('"', f);
+  };
+  for (int i = 0; i < N; i++)
+    if (r.config.enabled[groupOf(i)]) {
+      const wchar_t *fields[] = {r.date, groups[groupOf(i)], jobs[i], units[i]};
+      for (auto s : fields) {
+        field(s);
+        fputc(',', f);
+      }
+      if (r.score(i))
+        fprintf(f, "%.5f", r.score(i));
+      for (double x : r.sample[i]) {
+        fputc(',', f);
+        if (x > 0)
+          fprintf(f, "%.5f", x);
+      }
+      fprintf(f, ",%s,%d,%s,",
+              r.count[i] < r.config.passes ? "Stopped"
+              : r.score(i)                 ? "OK"
+                                           : "Unavailable",
+              sys.workers, r.config.passes == 1 ? "Quick" : "Extended");
+      field(sys.processor);
+      fputc(',', f);
+      field(r.device);
+      fputc(',', f);
+      wchar_t volume[4] = {};
+      if (r.location[1] == L':')
+        wcsncpy(volume, r.location, 2);
+      field(volume);
+      fputs("\r\n", f);
+    }
+  bool ok = !ferror(f);
+  return fclose(f) == 0 && ok;
+}
+static void exportReport() {
+  wchar_t path[MAX_PATH] = L"Pulse-results.csv";
+  OPENFILENAMEW o = {};
+  o.lStructSize = sizeof(o);
+  o.hwndOwner = win;
+  o.lpstrFile = path;
+  o.nMaxFile = MAX_PATH;
+  o.lpstrFilter = L"CSV report\0*.csv\0";
+  o.lpstrDefExt = L"csv";
+  o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  if (GetSaveFileNameW(&o) && !csv(path, record))
+    MessageBox(win, L"Unable to write report.", L"Pulse", MB_ICONERROR);
+}
+static void chooseFolder() {
+  BROWSEINFOW bi = {};
+  bi.hwndOwner = win;
+  bi.lpszTitle = L"Select a writable folder on the drive to test";
+  bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+  auto pidl = SHBrowseForFolderW(&bi);
+  if (!pidl)
+    return;
+  wchar_t path[MAX_PATH] = {};
+  bool got = SHGetPathFromIDListW(pidl, path);
+  wchar_t root[] = {path[0], 58, 92, 0};
+  if (got && *path && wcslen(path) < MAX_PATH - 48 && path[1] == ':' &&
+      GetDriveTypeW(root) != DRIVE_REMOTE) {
+    if (path[wcslen(path) - 1] != 92)
+      wcscat(path, L"\\");
+    copyText(sys.location, path);
+    checkVolume();
+  } else
+    MessageBox(win, L"Choose a shorter path on a local drive.", L"Pulse", MB_ICONWARNING);
+  CoTaskMemFree(pidl);
+}
+
+constexpr int W = 1000, H = 690;
+constexpr COLORREF bg = RGB(12, 15, 19), card = RGB(23, 28, 34), line = RGB(45, 53, 61),
+                   white = RGB(240, 244, 247), muted = RGB(162, 175, 189),
+                   lime = RGB(188, 248, 112), ink = RGB(19, 31, 24), aqua = RGB(114, 215, 221);
+constexpr COLORREF accents[] = {lime, aqua, RGB(187, 169, 255), RGB(255, 188, 121)};
+static double scale = 1;
+static int px(double d) { return (int)(scale * d + .5); }
+static HFONT fonts[50][2];
+static HDC dc;
+static void box(int x, int y, int w, int h, COLORREF c, int radius = 0) {
+  SetDCBrushColor(dc, c);
+  SelectObject(dc, GetStockObject(DC_BRUSH));
+  SelectObject(dc, GetStockObject(NULL_PEN));
+  if (radius)
+    RoundRect(dc, px(x), px(y), px(x + w) + 1, px(y + h) + 1, px(radius * 2), px(radius * 2));
+  else {
+    RECT r = {px(x), px(y), px(x + w), px(y + h)};
+    FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+  }
+}
+static void txt(int x, int y, int width, int height, COLORREF color, const wchar_t *s, int bold = 0,
+                UINT align = DT_LEFT) {
+  HFONT &font = fonts[height][bold];
+  if (!font)
+    font = CreateFontW(-px(height), 0, 0, 0, bold ? 650 : 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                       CLEARTYPE_QUALITY, 0, L"Segoe UI");
+  SelectObject(dc, font);
+  SetTextColor(dc, color);
+  RECT r = {px(x), px(y), px(x + width), px(y + height + 9)};
+  DrawTextW(dc, s, -1, &r, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | align);
+}
+static void stroke(int x, int y, int x2, int y2, COLORREF c, int weight = 1) {
+  HPEN pen = CreatePen(PS_SOLID, px(weight), c);
+  auto old = SelectObject(dc, pen);
+  MoveToEx(dc, px(x), px(y), NULL);
+  LineTo(dc, px(x2), px(y2));
+  SelectObject(dc, old);
+  DeleteObject(pen);
+}
+static void terrain() {
+  for (int i = 0; i < 23; i++) {
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(50 + i * 5, 84 + i * 7, 49 + i * 3));
+    auto old = SelectObject(dc, pen);
+    for (int x = 0; x <= 520; x += 2) {
+      double a = (x - 302 - i * 4.) / 78, b = (x - 148 + i * 1.4) / 52;
+      double y = 178 + i * 2.7 - (91 - i * 1.7) * exp(-a * a) - 36 * exp(-b * b) +
+                 8 * sin(.044 * x + i * .2) + 3 * sin(.103 * x - i * .15);
+      y = 177 + (y - 177) * fmin(1., x / 130.);
+      if (!x)
+        MoveToEx(dc, px(429), px(y), NULL);
+      else
+        LineTo(dc, px(429 + x), px(y));
+    }
+    SelectObject(dc, old);
+    DeleteObject(pen);
+  }
+}
+struct Hit {
+  int id, x, y, w, h;
+};
+static Hit hits[40];
+static int nh, focus = -1, hover = -1;
+static int hitAt(int x, int y) {
+  for (int i = nh - 1; i >= 0; i--) {
+    auto r = hits[i];
+    if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+      return r.id;
+  }
+  return -1;
+}
+static void area(int id, int x, int y, int w, int h) {
+  if (id >= 0 && nh < 40)
+    hits[nh++] = {id, x, y, w, h};
+}
+static void button(int id, int x, int y, int w, int h, const wchar_t *s, bool primary = false) {
+  area(id, x, y, w, h);
+  COLORREF c = primary ? (hover == id ? RGB(210, 255, 155) : lime)
+                       : (hover == id && id >= 0 ? RGB(60, 72, 80) : RGB(39, 47, 55));
+  box(x, y, w, h, c, 8);
+  txt(x, y + (h - 20) / 2, w, 15, id < 0 ? muted : primary ? ink : white, s, 1, DT_CENTER);
+}
+static void icon(int g, int x, int y) {
+  COLORREF c = accents[g];
+  auto l = [&](int a, int b, int d, int e) { stroke(x + a, y + b, x + d, y + e, c, 2); };
+  if (g == 0) {
+    box(x + 4, y + 4, 18, 18, c, 3);
+    box(x + 6, y + 6, 14, 14, card, 2);
+    box(x + 10, y + 10, 6, 6, c);
+    for (int i = 8; i < 21; i += 5) {
+      l(i, 1, i, 5);
+      l(i, 21, i, 25);
+      l(1, i, 5, i);
+      l(21, i, 25, i);
+    }
+  } else if (g == 1) {
+    l(2, 7, 13, 1);
+    l(13, 1, 24, 7);
+    l(24, 7, 13, 13);
+    l(13, 13, 2, 7);
+    l(2, 7, 2, 19);
+    l(24, 7, 24, 19);
+    l(13, 13, 13, 25);
+    l(2, 19, 13, 25);
+    l(13, 25, 24, 19);
+  } else if (g == 2) {
+    box(x, y + 5, 26, 15, c, 2);
+    box(x + 2, y + 7, 22, 11, card);
+    for (int i = 5; i < 25; i += 5) {
+      l(i, 10, i, 15);
+      l(i, 19, i, 23);
+    }
+  } else {
+    box(x + 1, y + 3, 24, 21, c, 4);
+    box(x + 3, y + 5, 20, 17, card, 2);
+    l(2, 15, 23, 15);
+    l(6, 19, 10, 19);
+    l(18, 19, 20, 19);
+  }
+}
+static void tile(int g, int x, int y) {
+  bool on = enabled[g], working = active >= 0 && groupOf(active) == g;
+  int id = 10 + g;
+  if (!busy)
+    area(id, x, y, 462, 165);
+  COLORREF accent = on ? accents[g] : muted;
+  box(x, y, 462, 165, working ? accent : hover == id && !busy ? muted : line, 13);
+  box(x + 1, y + 1, 460, 163, card, 12);
+  icon(g, x + 19, y + 16);
+  txt(x + 58, y + 15, 260, 19, on ? white : muted, groups[g], 1);
+  box(x + 402, y + 18, 40, 21, on ? accent : line, 11);
+  box(x + (on ? 424 : 405), y + 21, 15, 15, on ? bg : muted, 8);
+  const wchar_t *sub[] = {sys.processor, sys.gpu, sys.capacity, sys.volume};
+  txt(x + 20, y + 50, 424, 14, muted, sub[g]);
+  box(x + 20, y + 79, 422, 1, line);
+  for (int i = beginAt[g]; i < beginAt[g + 1]; i++) {
+    int k = i - beginAt[g];
+    int xx = x + 20 + (k % 2) * 215, yy = y + 92 + (k / 2) * 32;
+    wchar_t val[64];
+    resultText(record, i, val, true);
+    if (active == i)
+      copyText(val, L"Running");
+    if (g == 1) {
+      txt(xx, yy, 170, 14, muted, jobs[i]);
+      txt(xx, yy + 21, 215, 18, white, val, 1);
+      txt(xx + 216, yy, 200, 14, muted, L"Graphics API");
+      txt(xx + 216, yy + 21, 200, 17, white, L"Direct3D 11", 1);
+    } else {
+      txt(xx, yy, 107, 13, muted, jobs[i]);
+      txt(xx + 94, yy - 1, 108, 14, active == i ? lime : white, val, 1, DT_RIGHT);
+    }
+  }
+}
+static void dashboard() {
+  box(32, 83, 936, 171, RGB(23, 36, 30), 14);
+  terrain();
+  wchar_t info[120];
+  if (busy)
+    fmt(info, 120, L"PASS  %d / %d      •      %d OF %d COMPLETE", passIndex + 1, plan.passes,
+        completed, total);
+  else if (completed)
+    fmt(info, 120, L"LAST RUN     /     %ls", record.date);
+  else
+    copyText(info, L"PERFORMANCE SUITE    /    WINDOWS x64");
+  txt(55, 101, 450, 13, lime, info, 1);
+  txt(54, 125, 438, 30, white, message, 1);
+  button(4, 55, 185, 173, 44, busy ? stopped() ? L"Stopping…" : L"Stop run" : L"Run benchmark",
+         true);
+  button(busy ? -1 : 5, 240, 185, 138, 44, extended ? L"Extended    ↕" : L"Quick    ↕");
+  if (total)
+    box(52, 247, 896 * completed / total, 3, lime);
+  int n = 0;
+  for (int i = 0; i < 4; i++)
+    if (enabled[i])
+      n += beginAt[i + 1] - beginAt[i];
+  fmt(info, 120, L"Hardware tests    /    %d selected", n);
+  txt(33, 271, 365, 18, white, info, 1);
+  txt(382, 273, 584, 14, muted,
+      extended ? L"3 passes   •   2 s compute samples   •   512 MiB file per pass"
+               : L"1 pass   •   1 s compute samples   •   128 MiB temporary file",
+      0, DT_RIGHT);
+  for (int i = 0; i < 4; i++)
+    tile(i, 32 + (i % 2) * 474, 308 + (i / 2) * 177);
+  txt(33, 660, 690, 14, muted,
+      L"Select a card to include or skip it. Readings remain visible until the next run.");
+  txt(732, 660, 234, 14, lime, L"Choose storage folder  →", 1, DT_RIGHT);
+  if (!busy)
+    area(6, 730, 652, 236, 34);
+}
+static void hardware() {
+  txt(32, 92, 900, 29, white, L"System details", 1);
+  txt(32, 137, 900, 16, muted, L"Hardware available to this app on Windows");
+  const wchar_t *keys[] = {L"Processor",   L"CPU topology", L"Graphics adapter", L"Memory",
+                           L"Motherboard", L"BIOS version", L"Storage volume",   L"Test folder"};
+  const wchar_t *data[] = {sys.processor,   sys.cores, sys.gpu,    sys.capacity,
+                           sys.motherboard, sys.bios,  sys.volume, sys.location};
+  box(32, 183, 936, 393, card, 12);
+  for (int i = 0; i < 8; i++) {
+    int y = 198 + i * 49;
+    txt(54, y, 190, 16, muted, keys[i]);
+    txt(254, y, 685, 16, white, data[i], 1);
+    if (i < 7)
+      box(54, y + 33, 890, 1, line);
+  }
+  txt(33, 609, 674, 15, muted,
+      L"Storage tests create a temporary file here and remove it when closed.");
+  button(busy ? -1 : 6, 750, 594, 217, 46, L"Choose test folder");
+}
+static void results() {
+  txt(32, 87, 650, 28, white, L"Benchmark results", 1);
+  if (!record.config.passes) {
+    txt(33, 140, 900, 17, muted, L"Run a benchmark to see measurements here.");
+    button(0, 33, 194, 190, 42, L"Back to overview", true);
+    return;
+  }
+  wchar_t text[180];
+  fmt(text, 180, L"%ls    /    %ls    /    %ls", record.date,
+      record.config.passes == 3 ? L"Extended" : L"Quick",
+      record.interrupted ? L"Stopped"
+      : busy             ? L"In progress"
+                         : L"Finished");
+  txt(33, 128, 910, 15, muted, text);
+  box(32, 168, 936, 469, card, 12);
+  const wchar_t *names[] = {L"COMPONENT", L"TEST",   L"UNIT",  L"PASS 1",
+                            L"PASS 2",    L"PASS 3", L"MEDIAN"};
+  int x[] = {52, 188, 377, 474, 587, 700, 824};
+  for (int i = 0; i < 7; i++)
+    txt(x[i], 182, i < 3 ? 130 : 114, 13, i == 6 ? lime : muted, names[i], 1,
+        i < 3 ? DT_LEFT : DT_RIGHT);
+  for (int i = 0; i < N; i++) {
+    int g = groupOf(i), y = 219 + 35 * i;
+    if (i == beginAt[g]) {
+      box(52, y - 9, 888, 1, line);
+      txt(52, y, 130, 15, accents[g], groups[g], 1);
+    }
+    txt(188, y, 183, 15, white, jobs[i]);
+    txt(377, y, 100, 14, muted, units[i]);
+    for (int j = 0; j < 3; j++) {
+      if (j < record.count[i] && record.sample[i][j] > 0)
+        fmt(text, 180, L"%.2f", record.sample[i][j]);
+      else
+        copyText(text, L"—");
+      txt(x[3 + j], y, 114, 15, muted, text, 0, DT_RIGHT);
+    }
+    resultText(record, i, text, false);
+    if (!record.config.enabled[g])
+      copyText(text, L"Skipped");
+    txt(824, y, 114, 15, white, text, 1, DT_RIGHT);
+  }
+  txt(32, 652, 930, 14, muted,
+      L"Lower latency is better. Higher is better for other tests. Unavailable means the test "
+      L"could not complete.");
+}
+static void paint() {
+  PAINTSTRUCT ps;
+  HDC screen = BeginPaint(win, &ps);
+  dc = CreateCompatibleDC(screen);
+  HBITMAP image = CreateCompatibleBitmap(screen, px(W), px(H));
+  auto old = SelectObject(dc, image);
+  SetBkMode(dc, TRANSPARENT);
+  nh = 0;
+  box(0, 0, W, H, bg);
+  int xs[] = {32, 41, 47, 55, 62, 68, 75}, ys[] = {33, 33, 17, 49, 28, 33, 33};
+  for (int j = 0; j < 6; j++)
+    stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
+  txt(85, 15, 85, 27, white, L"Pulse", 1);
+  txt(166, 24, 70, 13, lime, L"2.0", 1);
+  const wchar_t *nav[] = {L"Overview", L"System", L"Results"};
+  for (int i = 0; i < 3; i++) {
+    int x = 309 + 129 * i;
+    area(i, x, 8, 124, 50);
+    txt(x, 23, 124, 16, i == tab ? lime : hover == i ? white : muted, nav[i], 1, DT_CENTER);
+    if (tab == i)
+      box(x + 14, 63, 96, 3, lime);
+  }
+  box(0, 66, W, 1, line);
+  button(completed && !busy ? 7 : -1, 820, 13, 148, 40, L"Export CSV");
+  if (!tab)
+    dashboard();
+  else if (tab == 1)
+    hardware();
+  else
+    results();
+  for (int j = 0; j < nh; j++)
+    if (focus == hits[j].id) {
+      auto r = hits[j];
+      RECT rect = {px(r.x - 2), px(r.y - 2), px(r.x + r.w + 2), px(r.y + r.h + 2)};
+      DrawFocusRect(dc, &rect);
+      break;
+    }
+  BitBlt(screen, 0, 0, px(W), px(H), dc, 0, 0, SRCCOPY);
+  SelectObject(dc, old);
+  DeleteObject(image);
+  DeleteDC(dc);
+  EndPaint(win, &ps);
+}
+static void refresh() { InvalidateRect(win, NULL, FALSE); }
+static void run() {
+  if (busy) {
+    InterlockedExchange(&cancel, 1);
+    return;
+  }
+  int n = 0;
+  for (int i = 0; i < N; i++)
+    n += enabled[groupOf(i)];
+  if (!n) {
+    copyText(message, L"Select a test first");
+    return;
+  }
+  InterlockedExchange(&cancel, 0);
+  completed = 0;
+  passIndex = 0;
+  plan.passes = extended ? 3 : 1;
+  plan.blocks = extended ? 128 : 32;
+  plan.seconds = extended ? 2 : 1;
+  memcpy(plan.enabled, enabled, sizeof(enabled));
+  total = n * plan.passes;
+  record = {};
+  record.config = plan;
+  copyText(record.location, sys.location);
+  copyText(record.device, sys.gpu);
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  fmt(record.date, 60, L"%04d-%02d-%02d   %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour,
+      t.wMinute, t.wSecond);
+  busy = true;
+  startTime = now();
+  auto h = (HANDLE)_beginthreadex(NULL, 0, benchmark, NULL, 0, NULL);
+  if (h)
+    CloseHandle(h);
+  else {
+    busy = false;
+    copyText(message, L"Unable to start");
+  }
+}
+static void action(int id) {
+  if (id < 0)
+    return;
+  if (id < 3) {
+    tab = id;
+    if (tab == 1)
+      checkVolume();
+  } else if (id == 4)
+    run();
+  else if (!busy) {
+    if (id == 5)
+      extended = !extended;
+    if (id == 6)
+      chooseFolder();
+    if (id == 7 && completed)
+      exportReport();
+    if (id >= 10 && id < 14)
+      enabled[id - 10] = !enabled[id - 10];
+  }
+  hover = -1;
+  focus = -1;
+  refresh();
+}
+static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
+  switch (m) {
+  case WM_CREATE:
+    win = w;
+    return 0;
+  case WM_PAINT:
+    paint();
+    return 0;
+  case WM_ERASEBKGND:
+    return 1;
+  case WM_MOUSEMOVE:
+  case WM_LBUTTONUP: {
+    int id = hitAt((int)((short)LOWORD(b) / scale), (int)((short)HIWORD(b) / scale));
+    if (m == WM_LBUTTONUP)
+      action(id);
+    else {
+      if (hover != id) {
+        hover = id;
+        refresh();
+      }
+      SetCursor(LoadCursor(NULL, id < 0 ? IDC_ARROW : IDC_HAND));
+    }
+    return 0;
+  }
+  case WM_KEYDOWN:
+    if (a == VK_TAB && nh) {
+      int i = 0;
+      while (i < nh && hits[i].id != focus)
+        i++;
+      int dir = GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
+      focus = hits[i == nh ? (dir > 0 ? 0 : nh - 1) : (i + nh + dir) % nh].id;
+      refresh();
+    }
+    if ((a == VK_RETURN || a == VK_SPACE) && !(b & (1 << 30)))
+      action(focus);
+    if (a == VK_ESCAPE && busy)
+      action(4);
+    return 0;
+  case STEP:
+    active = (int)a;
+    passIndex = (int)b;
+    fmt(message, 128, L"%ls  /  %ls", groups[groupOf(active)], jobs[active]);
+    refresh();
+    return 0;
+  case RESULT:
+    record.sample[a][record.count[a]++] = *(double *)b;
+    completed++;
+    active = -1;
+    refresh();
+    return 0;
+  case DONE: {
+    busy = false;
+    active = -1;
+    record.interrupted = stopped();
+    int missing = 0;
+    for (int i = 0; i < N; i++)
+      if (record.count[i] && !record.score(i))
+        missing++;
+    if (record.interrupted)
+      copyText(message, L"Run stopped");
+    else if (missing)
+      fmt(message, 128, L"Finished  /  %d unavailable", missing);
+    else
+      fmt(message, 128, L"Complete in %.1f seconds", now() - startTime);
+    if (closing)
+      DestroyWindow(w);
+    else
+      refresh();
+    return 0;
+  }
+  case WM_CLOSE:
+    if (busy) {
+      closing = true;
+      InterlockedExchange(&cancel, 1);
+      return 0;
+    }
+    break;
+  case WM_DESTROY:
+    PostQuitMessage(0);
+    return 0;
+  }
+  return DefWindowProcW(w, m, a, b);
+}
+int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
+  SetProcessDPIAware();
+  CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  QueryPerformanceFrequency(&freq);
+  detect();
+  auto desktop = GetDC(NULL);
+  scale = GetDeviceCaps(desktop, LOGPIXELSX) / 96.;
+  ReleaseDC(NULL, desktop);
+  RECT work;
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  scale = fmin(scale, fmin((work.right - work.left - 24.) / W, (work.bottom - work.top - 62.) / H));
+  WNDCLASSW wc = {};
+  wc.hInstance = h;
+  wc.lpszClassName = L"PulseTwo";
+  wc.lpfnWndProc = proc;
+  wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+  wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
+  if (!RegisterClassW(&wc))
+    return 1;
+  RECT r = {0, 0, px(W), px(H)};
+  DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+  AdjustWindowRect(&r, style, FALSE);
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.0   /   PC Benchmark", style, CW_USEDEFAULT,
+                         CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
+  if (!w)
+    return 1;
+  ShowWindow(w, show);
+  MSG msg;
+  while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessage(&msg);
+  }
+  DROP(sys.adapter);
+  CoUninitialize();
+  return 0;
+}
