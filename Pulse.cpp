@@ -272,7 +272,128 @@ static double memory(int task, double duration) {
   } while (dt < duration && !stopped());
   return task == 7 ? dt * 1e9 / (n * 65536.) : n * (double)bytes / 1e9 / dt;
 }
-static double gpu(double duration) {
+extern "C" void readTemperatures(int *, int *);
+static constexpr UINT TEMPS = WM_APP + 6, STRESS_DONE = WM_APP + 7;
+static constexpr int durations[] = {15, 60, 300, 900};
+static const wchar_t *modes[] = {L"CPU", L"Memory", L"GPU", L"Combined"};
+struct LoadPoint {
+  double elapsed;
+  long count[3];
+  int cpu, gpu;
+};
+struct LoadReport {
+  int mode, seconds, limit, n, peakCPU, peakGPU;
+  double began;
+  LoadPoint rows[920];
+  wchar_t state[124];
+} load;
+static bool testing, polling, armed;
+static int mode, durationIndex, threshold = 85, cpuTemp, gpuTemp, seen;
+static double lastReading;
+static volatile LONG batches[3], failure;
+static volatile LONG seeds[] = {123456789, 78434113, 19088743, 4444499};
+static unsigned __stdcall probe(void *) {
+  int c = 0, g = 0;
+  readTemperatures(&c, &g);
+  PostMessage(win, TEMPS, c, g);
+  return 0;
+}
+static void poll() {
+  if (polling)
+    return;
+  HANDLE h = (HANDLE)_beginthreadex(nullptr, 0, probe, nullptr, 0, nullptr);
+  if (h) {
+    polling = true;
+    CloseHandle(h);
+  }
+}
+static bool wants(int m, int i) { return m == i || m == 3; }
+static int needed(int m) { return m == 3 ? 3 : m == 2 ? 2 : 1; }
+static int sensors() { return (cpuTemp ? 1 : 0) | (gpuTemp ? 2 : 0); }
+static void halt(int reason) {
+  InterlockedCompareExchange(&failure, reason, 0);
+  InterlockedExchange(&cancel, 1);
+}
+static void checkHeat() {
+  if (!testing)
+    return;
+  int mask = needed(load.mode);
+  if ((mask & 1 && cpuTemp >= load.limit) || (mask & 2 && gpuTemp >= load.limit))
+    halt(4);
+  if (seen & ~sensors())
+    halt(5);
+  seen |= mask & sensors();
+}
+static void loadSample() {
+  double elapsed = now() - load.began;
+  if (load.n > 1 && elapsed - load.rows[load.n - 1].elapsed < .3)
+    load.n--;
+  if (load.n >= 920)
+    return;
+  auto &pt = load.rows[load.n++];
+  pt.elapsed = elapsed;
+  for (int i = 0; i < 3; i++)
+    pt.count[i] = InterlockedCompareExchange(batches + i, 0, 0);
+  pt.cpu = cpuTemp;
+  pt.gpu = gpuTemp;
+  if (cpuTemp > load.peakCPU)
+    load.peakCPU = cpuTemp;
+  if (gpuTemp > load.peakGPU)
+    load.peakGPU = gpuTemp;
+}
+static bool beforeEnd() { return !stopped() && now() - load.began < load.seconds; }
+static unsigned __stdcall burnCpu(void *) {
+  constexpr u32 answers[] = {1541073153u, 893471810u, 163887794u, 2781301672u};
+  while (beforeEnd()) {
+    u32 a = seeds[0], b = seeds[1], c = seeds[2], d = seeds[3];
+    for (int i = 0; i < 131072; i++) {
+      random32(a);
+      random32(b);
+      random32(c);
+      random32(d);
+    }
+    if (a != answers[0] || b != answers[1] || c != answers[2] || d != answers[3]) {
+      halt(1);
+      break;
+    }
+    InterlockedIncrement(batches);
+  }
+  return 0;
+}
+static unsigned __stdcall burnRam(void *) {
+  Pages memory(128 * MiB);
+  if (!memory.ptr) {
+    halt(6);
+    return 0;
+  }
+  auto p = (volatile u32 *)memory.ptr;
+  u32 salt = 0x55555555;
+  while (beforeEnd()) {
+    for (u32 i = 0; i < 32 * MiB; i++)
+      p[i] = (i * 2654435761u) ^ salt;
+    for (u32 i = 0; i < 32 * MiB; i++)
+      if (p[i] != ((i * 2654435761u) ^ salt)) {
+        halt(2);
+        return 0;
+      }
+    random32(salt);
+    InterlockedIncrement(batches + 1);
+  }
+  return 0;
+}
+static bool verifyGpu(const void *data, u32 first) {
+  auto p = (const u32 *)data;
+  for (u32 j = 0; j < 4; j++) {
+    u32 x = first + j + 1;
+    for (int k = 0; k < 128; k++)
+      random32(x);
+    if (p[j] != x)
+      return false;
+  }
+  return true;
+}
+
+static double gpu(double duration, bool verify = false) {
   if (!sys.adapter)
     return 0;
   double result = 0;
@@ -292,6 +413,10 @@ static double gpu(double duration) {
                       "main(uint3 id:SV_DispatchThreadID){float4 "
                       "x=frac(float(id.x)*float4(.013,.021,.033,.057)); [unroll] for(int "
                       "i=0;i<64;i++)x=frac(x*x.wxyz+float4(.713,.509,.327,.911));dst[id.x]=x;}";
+    if (verify)
+      src = "RWStructuredBuffer<uint4> dst:register(u0); [numthreads(256,1,1)] void main(uint3 "
+            "id:SV_DispatchThreadID){uint4 x=id.x*4u+uint4(1,2,3,4); [loop] for(uint "
+            "i=0;i<128;i++){x^=x<<13;x^=x>>17;x^=x<<5;}dst[id.x]=x;}";
     if (!compile || FAILED(compile(src, strlen(src), NULL, NULL, NULL, "main", "cs_5_0",
                                    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, NULL)))
       return;
@@ -322,24 +447,33 @@ static double gpu(double duration) {
     double start = 0, dt = 0;
     int n = 0;
     do {
-      for (int i = 0; i < 8; i++)
+      for (int i = 0; i < (verify ? 1 : 8); i++)
         ID3D11DeviceContext_Dispatch(ctx, 1024, 1, 1);
-      D3D11_BOX box = {0, 0, 0, 16, 1, 1};
+      UINT base = verify ? ((u32)n * 1031u % 262144u) * 16 : 0;
+      D3D11_BOX box = {base, 0, 0, base + 16, 1, 1};
       ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)stage, 0, 0, 0, 0,
                                                 (ID3D11Resource *)buf, 0, &box);
       D3D11_MAPPED_SUBRESOURCE mapped;
       if (FAILED(
               ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)stage, 0, D3D11_MAP_READ, 0, &mapped)))
         return;
+      bool correct = !verify || verifyGpu(mapped.pData, base / 4);
       sink = *(unsigned *)mapped.pData;
       ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)stage, 0);
+      if (verify) {
+        if (!correct) {
+          halt(3);
+          return;
+        }
+        InterlockedIncrement(batches + 2);
+      }
       if (!start)
         start = now();
       else {
         n++;
         dt = now() - start;
       }
-    } while (dt < duration && !stopped());
+    } while (verify ? beforeEnd() : (dt < duration && !stopped()));
     if (dt > 0)
       result = n * 8. * 262144 / 1e6 / dt;
   };
@@ -589,8 +723,125 @@ static bool exportFrames(const wchar_t *path) {
   return !fclose(f) && good;
 }
 
+static unsigned __stdcall burnGpu(void *) {
+  double result = gpu(load.seconds, true);
+  if (!stopped() && (!result || !InterlockedCompareExchange(batches + 2, 0, 0)))
+    halt(7);
+  return 0;
+}
+static unsigned __stdcall loadWorker(void *) {
+  HANDLE handles[66];
+  int n = 0;
+  auto launch = [&](unsigned(__stdcall *fn)(void *)) {
+    HANDLE h = (HANDLE)_beginthreadex(nullptr, 0, fn, nullptr, 0, nullptr);
+    if (!h)
+      halt(6);
+    else
+      handles[n++] = h;
+  };
+  if (wants(load.mode, 2))
+    launch(burnGpu);
+  if (wants(load.mode, 1))
+    launch(burnRam);
+  if (wants(load.mode, 0))
+    for (int j = 0; j < sys.workers && !stopped(); j++)
+      launch(burnCpu);
+  for (int j = 0; j < n; j++) {
+    WaitForSingleObject(handles[j], INFINITE);
+    CloseHandle(handles[j]);
+  }
+  PostMessage(win, STRESS_DONE, 0, 0);
+  return 0;
+}
+static void startLoad() {
+  if (testing) {
+    InterlockedExchange(&cancel, 1);
+    return;
+  }
+  if (busy)
+    return;
+  if (now() - lastReading > 4)
+    cpuTemp = gpuTemp = 0;
+  int required = needed(mode);
+  if ((required & 1 && cpuTemp >= threshold) || (required & 2 && gpuTemp >= threshold)) {
+    armed = false;
+    copyText(load.state, L"Temperature already at limit. Let the system cool.");
+    return;
+  }
+  if ((sensors() & required) != required && !armed) {
+    armed = true;
+    return;
+  }
+  armed = false;
+  busy = testing = true;
+  load = {};
+  load.mode = mode;
+  load.seconds = durations[durationIndex];
+  load.limit = threshold;
+  seen = sensors() & required;
+  failure = 0;
+  for (auto &x : batches)
+    x = 0;
+  InterlockedExchange(&cancel, 0);
+  load.began = now();
+  loadSample();
+  copyText(message, L"Stress test running");
+  copyText(load.state, L"Verifying results under load");
+  HANDLE h = (HANDLE)_beginthreadex(nullptr, 0, loadWorker, nullptr, 0, nullptr);
+  if (h)
+    CloseHandle(h);
+  else {
+    halt(6);
+    PostMessage(win, STRESS_DONE, 0, 0);
+  }
+}
+static void finishLoad() {
+  loadSample();
+  busy = testing = false;
+  const wchar_t *causes[] = {L"",
+                             L"CPU calculation mismatch",
+                             L"Memory pattern mismatch",
+                             L"GPU output mismatch",
+                             L"Temperature limit reached",
+                             L"Temperature reading lost",
+                             L"Insufficient resources",
+                             L"Direct3D test unavailable or interrupted"};
+  int reason = failure;
+  bool incomplete = false;
+  for (int j = 0; j < 3; j++)
+    if (wants(load.mode, j) && !load.rows[load.n - 1].count[j])
+      incomplete = true;
+  copyText(load.state, reason       ? causes[reason]
+                       : stopped()  ? L"Stopped by user"
+                       : incomplete ? L"Incomplete test"
+                                    : L"Completed without a detected mismatch");
+  copyText(message, L"Stress test ended");
+}
+static bool exportLoad(const wchar_t *path) {
+  FILE *f = _wfopen(path, L"wb");
+  if (!f)
+    return false;
+  fprintf(f, "Mode,Target_seconds,Limit_C,Elapsed_s,CPU_batches,RAM_passes,GPU_batches,CPU_C,GPU_C,"
+             "Result\r\n");
+  for (int i = 0; i < load.n; i++) {
+    auto &p = load.rows[i];
+    fprintf(f, "%ls,%d,%d,%.3f,%ld,%ld,%ld,", modes[load.mode], load.seconds, load.limit, p.elapsed,
+            p.count[0], p.count[1], p.count[2]);
+    if (p.cpu)
+      fprintf(f, "%d", p.cpu);
+    fputc(',', f);
+    if (p.gpu)
+      fprintf(f, "%d", p.gpu);
+    fprintf(f, ",%ls\r\n", load.state);
+  }
+  bool ok = !ferror(f);
+  return !fclose(f) && ok;
+}
+
 static void exportReport() {
   wchar_t path[MAX_PATH] = L"Pulse-results.csv";
+  if (tab == 6)
+    copyText(path, L"Pulse-Stress.csv");
   if (tab == 5)
     copyText(path, L"Pulse-Orbit.csv");
   OPENFILENAMEW o = {};
@@ -601,7 +852,9 @@ static void exportReport() {
   o.lpstrFilter = L"CSV report\0*.csv\0";
   o.lpstrDefExt = L"csv";
   o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-  if (GetSaveFileNameW(&o) && !(tab == 5 ? exportFrames(path) : csv(path, record)))
+  if (GetSaveFileNameW(&o) && !(tab == 6   ? exportLoad(path)
+                                : tab == 5 ? exportFrames(path)
+                                           : csv(path, record)))
     MessageBox(win, L"Unable to write report.", L"Pulse", MB_ICONERROR);
 }
 static void chooseFolder() {
@@ -705,7 +958,7 @@ static void button(int id, int x, int y, int w, int h, const wchar_t *s, bool pr
   COLORREF c = primary ? (hover == id ? RGB(210, 255, 155) : lime)
                        : (hover == id && id >= 0 ? RGB(60, 72, 80) : RGB(39, 47, 55));
   box(x, y, w, h, c, 8);
-  txt(x, y + (h - 20) / 2, w, 15, id < 0 ? muted : primary ? ink : white, s, 1, DT_CENTER);
+  txt(x, y + (h - 20) / 2, w, 15, primary ? ink : id < 0 ? muted : white, s, 1, DT_CENTER);
 }
 static void icon(int g, int x, int y) {
   COLORREF c = accents[g];
@@ -782,7 +1035,9 @@ static void dashboard() {
   box(32, 83, 936, 171, RGB(23, 36, 30), 14);
   terrain();
   wchar_t info[120];
-  if (busy)
+  if (testing || rendering)
+    copyText(info, L"SEPARATE WORKLOAD");
+  else if (busy)
     fmt(info, 120, L"PASS  %d / %d      •      %d OF %d COMPLETE", passIndex + 1, plan.passes,
         completed, total);
   else if (completed)
@@ -794,7 +1049,7 @@ static void dashboard() {
   button(4, 55, 185, 173, 44, busy ? stopped() ? L"Stopping…" : L"Stop run" : L"Run benchmark",
          true);
   button(busy ? -1 : 5, 240, 185, 138, 44, extended ? L"Extended    ↕" : L"Quick    ↕");
-  if (total)
+  if (total && !testing && !rendering)
     box(52, 247, 896 * completed / total, 3, lime);
   int n = 0;
   for (int i = 0; i < 4; i++)
@@ -1149,6 +1404,108 @@ static void orbit() {
           : L"Requires a DirectX 12 device. Results are separate from the main suite.");
 }
 
+static void stressPage() {
+  txt(32, 85, 640, 28, white, L"Stress & stability", 1);
+  txt(32, 130, 935, 15, muted,
+      L"Verify CPU calculations, memory patterns or GPU output under sustained load. Combined runs "
+      L"all three together.");
+  for (int i = 0; i < 4; i++) {
+    int x = 32 + i * 156;
+    button(busy ? -1 : 40 + i, x, 169, 144, 43, modes[i], i == mode);
+  }
+  const wchar_t *times[] = {L"15 seconds", L"1 minute", L"5 minutes", L"15 minutes"};
+  wchar_t t[180];
+  fmt(t, 180, L"%ls   ↕", times[durationIndex]);
+  button(busy ? -1 : 44, 656, 169, 150, 43, t);
+  fmt(t, 180, L"Limit  %d °C  ↕", threshold);
+  button(busy ? -1 : 45, 817, 169, 151, 43, t);
+  box(32, 231, 936, 130, card, 12);
+  txt(53, 248, 660, 20, white,
+      armed           ? L"Temperature monitoring is incomplete"
+      : load.state[0] ? load.state
+                      : L"Ready for a supervised test",
+      1);
+  bool partial = (sensors() & needed(mode)) != needed(mode);
+  txt(53, 284, 690, 14, partial ? accents[3] : muted,
+      partial ? L"Missing readings disable some automatic stops. Monitor temperatures yourself."
+              : L"Pulse will stop at the limit or if an active temperature reading is lost.");
+  txt(53, 313, 680, 14, muted, L"Optional sensors via Libre Hardware Monitor. Press Esc to stop.");
+  button(busy && !testing ? -1 : 46, 747, 266, 198, 49,
+         testing ? L"Stop test"
+         : armed ? L"Start anyway"
+                 : L"Start stress test",
+         true);
+  if (load.n)
+    box(51, 355, (int)(898 * fmin(1., load.rows[load.n - 1].elapsed / load.seconds)), 3, lime);
+  for (int j = 0; j < 3; j++) {
+    int x = 32 + 316 * j;
+    box(x, 377, 304, 116, card, 12);
+    const wchar_t *labels[] = {L"CPU batches", L"Memory passes", L"GPU batches"};
+    txt(x + 18, 390, 265, 15, muted, labels[j]);
+    if (load.n && wants(load.mode, j))
+      fmt(t, 180, L"%ld", load.rows[load.n - 1].count[j]);
+    else
+      copyText(t, L"—");
+    txt(x + 18, 412, 269, 23, accents[j], t, 1);
+    int n = load.n;
+    if (n > 1 && wants(load.mode, j)) {
+      double rates[920] = {}, high = 1;
+      for (int k = 1; k < n; k++) {
+        const auto &a = load.rows[k - 1];
+        const auto &b = load.rows[k];
+        rates[k] = (b.count[j] - a.count[j]) / fmax(.15, b.elapsed - a.elapsed);
+        high = fmax(high, rates[k]);
+      }
+      // Compare equal-length windows, excluding initialization and shutdown.
+      if (n >= 9) {
+        int span = (n - 3) / 3;
+        auto rate = [&](int a, int b) {
+          return (load.rows[b].count[j] - load.rows[a].count[j]) /
+                 fmax(.01, load.rows[b].elapsed - load.rows[a].elapsed);
+        };
+        double first = rate(1, 1 + span), last = rate(n - 2 - span, n - 2);
+        if (first > 0) {
+          fmt(t, 180, L"%+.1f%% rate", 100 * (last / first - 1));
+          txt(x + 143, 416, 143, 14, muted, t, 0, DT_RIGHT);
+        }
+      }
+      int prev = 0;
+      for (int k = 1; k < n; k++) {
+        int y = 480 - (int)(32 * rates[k] / high);
+        int xx = x + 18;
+        if (k > 1)
+          stroke(xx + 266 * (k - 2) / (n - 1), prev, xx + 266 * (k - 1) / (n - 1), y, accents[j],
+                 2);
+        prev = y;
+      }
+    }
+  }
+  box(32, 509, 936, 103, card, 12);
+  for (int j = 0; j < 2; j++) {
+    int temp = j ? gpuTemp : cpuTemp, peak = j ? load.peakGPU : load.peakCPU, x = 53 + j * 299;
+    txt(x, 524, 268, 14, muted, j ? L"GPU temperature" : L"CPU temperature");
+    if (temp)
+      fmt(t, 180, L"%d °C", temp);
+    else
+      copyText(t, L"No sensor");
+    txt(x, 552, 129, 19, white, t, 1);
+    if (peak) {
+      fmt(t, 180, L"Peak  %d °C", peak);
+      txt(x + 120, 555, 158, 15, muted, t);
+    }
+  }
+  txt(654, 524, 265, 14, muted, L"Last workload   /   elapsed");
+  if (load.n)
+    fmt(t, 180, L"%ls    %.1f / %d s", modes[load.mode], load.rows[load.n - 1].elapsed,
+        load.seconds);
+  else
+    copyText(t, L"—");
+  txt(654, 552, 299, 18, white, t, 1);
+  txt(32, 636, 940, 14, muted,
+      L"Charts show verified batches per second, scaled separately. A completed run cannot rule "
+      L"out hardware faults.");
+}
+
 static void paint() {
   PAINTSTRUCT ps;
   HDC screen = BeginPaint(win, &ps);
@@ -1162,18 +1519,25 @@ static void paint() {
   for (int j = 0; j < 6; j++)
     stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
   txt(85, 15, 85, 27, white, L"Pulse", 1);
-  txt(166, 24, 70, 13, lime, L"2.2", 1);
-  const wchar_t *nav[] = {L"Overview", L"System", L"Results", L"Monitor", L"History", L"3D test"};
-  for (int i = 0; i < 6; i++) {
-    int x = 214 + 99 * i;
+  txt(166, 24, 70, 13, lime, L"2.3", 1);
+  const wchar_t *nav[] = {L"Overview", L"System",  L"Results", L"Monitor",
+                          L"History",  L"3D test", L"Stress"};
+  for (int i = 0; i < 7; i++) {
+    int x = 204 + 87 * i;
     int id = i >= 4 ? i + 10 : i;
-    area(id, x, 8, 98, 50);
-    txt(x, 23, 98, 16, i == tab ? lime : hover == id ? white : muted, nav[i], 1, DT_CENTER);
+    area(id, x, 8, 87, 50);
+    txt(x, 23, 87, 15, i == tab ? lime : hover == id ? white : muted, nav[i], 1, DT_CENTER);
     if (tab == i)
-      box(x + 10, 63, 78, 3, lime);
+      box(x + 9, 63, 69, 3, lime);
   }
   box(0, 66, W, 1, line);
-  button((tab == 5 ? hasScene : completed > 0) && !busy ? 7 : -1, 820, 13, 148, 40, L"Export CSV");
+  button((tab == 6   ? load.n > 0
+          : tab == 5 ? hasScene
+                     : completed > 0) &&
+                 !busy
+             ? 7
+             : -1,
+         820, 13, 148, 40, L"Export CSV");
   if (!tab)
     dashboard();
   else if (tab == 1)
@@ -1184,8 +1548,10 @@ static void paint() {
     monitor();
   else if (tab == 4)
     past();
-  else
+  else if (tab == 5)
     orbit();
+  else
+    stressPage();
   for (int j = 0; j < nh; j++)
     if (focus == hits[j].id) {
       auto r = hits[j];
@@ -1241,7 +1607,17 @@ static void run() {
 static void action(int id) {
   if (id < 0)
     return;
-  if (id == 30)
+  if (id != 46)
+    armed = false;
+  if (id == 46)
+    startLoad();
+  else if (!busy && id >= 40 && id <= 43)
+    mode = id - 40;
+  else if (!busy && id == 44)
+    durationIndex = (durationIndex + 1) % 4;
+  else if (!busy && id == 45)
+    threshold = threshold >= 95 ? 70 : threshold + 5;
+  else if (id == 30)
     startScene();
   else if (!busy && id >= 31 && id <= 33)
     resolution = id - 31;
@@ -1250,8 +1626,10 @@ static void action(int id) {
       selected--;
     if (id == 21 && selected + 1 < runs)
       selected++;
-  } else if (id < 4 || id == 14 || id == 15) {
+  } else if (id < 4 || (id >= 14 && id <= 16)) {
     tab = id >= 14 ? id - 10 : id;
+    if (tab == 6)
+      poll();
     if (tab == 1)
       checkVolume();
   } else if (id == 4)
@@ -1261,7 +1639,7 @@ static void action(int id) {
       extended = !extended;
     if (id == 6)
       chooseFolder();
-    if (id == 7 && (tab == 5 ? hasScene : completed > 0))
+    if (id == 7 && (tab == 6 ? load.n > 0 : tab == 5 ? hasScene : completed > 0))
       exportReport();
     if (id >= 10 && id < 14)
       enabled[id - 10] = !enabled[id - 10];
@@ -1278,7 +1656,34 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     sampleSystem();
     SetTimer(w, 1, 1000, NULL);
     return 0;
+  case TEMPS:
+    polling = false;
+    cpuTemp = (int)a;
+    gpuTemp = (int)b;
+    lastReading = now();
+    checkHeat();
+    if (tab == 6)
+      refresh();
+    return 0;
+  case STRESS_DONE:
+    finishLoad();
+    if (closing)
+      DestroyWindow(w);
+    else
+      refresh();
+    return 0;
   case WM_TIMER:
+    if (tab == 6 || testing) {
+      if (now() - lastReading > 4) {
+        cpuTemp = gpuTemp = 0;
+        checkHeat();
+      }
+      poll();
+      if (testing)
+        loadSample();
+      if (tab == 6)
+        refresh();
+    }
     sampleSystem();
     if (tab == 3)
       refresh();
@@ -1393,7 +1798,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
   RECT r = {0, 0, px(W), px(H)};
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.2   /   PC Benchmark", style, CW_USEDEFAULT,
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.3   /   PC Benchmark", style, CW_USEDEFAULT,
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
   if (!w)
     return 1;

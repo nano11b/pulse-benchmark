@@ -1,4 +1,4 @@
-Pulse 2.2  |  Windows 10/11 x64
+Pulse 2.3  |  Windows 10/11 x64
 
 Open the portable executable. It is unsigned. No browser, installation, extra
 runtime or administrator access is required. To build, install Zig 0.13.0 on
@@ -57,3 +57,30 @@ by peak duration. Compare the same resolution and display setup across runs.
 This measures Orbit's rendering workload and does not predict game FPS.
 Orbit results stay separate from suite history. On the 3D test tab Export
 CSV saves one row per captured frame. Save before starting another 3D run.
+
+Stress & stability
+Select CPU, Memory, GPU or Combined. Click duration to cycle 15 seconds,
+1, 5 or 15 minutes. Click Limit to choose 70–95 °C in 5-degree steps.
+Default is 85 °C. Use a conservative limit for your hardware. Stay present,
+save work first, maintain cooling, and stop with Escape if needed.
+
+Optional temperature monitoring requires Libre Hardware Monitor running
+and publishing Sensor data via its local WMI provider. Pulse does not install
+drivers. It checks the hottest reported reading per CPU or GPU group roughly
+once a second, rounded up, across all adapters. CPU and Memory use the CPU
+group, GPU uses the GPU group and Combined uses both. This does not measure
+DIMM temperature. Pulse requests a stop at the limit, on losing a monitored
+group or if responses stop for over four seconds. A provider can report stale
+or partial values. Missing groups have no automatic protection. Start anyway
+requires your own monitoring. This is not a replacement for hardware thermal
+protection. The limit applies only to the Stress tab workloads.
+
+CPU checks four integer sequences against fixed results on up to 64 workers.
+Memory fills a 128 MiB region with changing address-dependent patterns and
+checks every word. GPU checks a rotating sample of four integer results per
+Direct3D 11 dispatch against a CPU calculation. Combined runs concurrently.
+Errors, cancellation, and incomplete tests are reported separately. Counts
+are cumulative. Percent rate compares the late and early thirds of sampled
+throughput, excluding boundary intervals. Background work and power management
+also affect rate. A slowdown alone cannot diagnose throttling or failure.
+Export CSV from Stress before the next stress run to keep the sample log.
