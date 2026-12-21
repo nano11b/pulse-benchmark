@@ -4,6 +4,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <commdlg.h>
+#include "Scene.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
@@ -546,8 +547,52 @@ static bool csv(const wchar_t *path, const Record &r) {
   bool ok = !ferror(f);
   return fclose(f) == 0 && ok;
 }
+static int resolution = 0;
+static constexpr int widths[] = {1920, 2560, 3840}, heights[] = {1080, 1440, 2160};
+static constexpr UINT SCENE_DONE = WM_APP + 5;
+static bool rendering, hasScene;
+static SceneReport scene;
+static unsigned __stdcall sceneWorker(void *) {
+  bool ok = renderScene(sys.adapter, &cancel, scene);
+  PostMessage(win, SCENE_DONE, ok, 0);
+  return 0;
+}
+static void startScene() {
+  if (busy) {
+    InterlockedExchange(&cancel, 1);
+    return;
+  }
+  InterlockedExchange(&cancel, 0);
+  busy = rendering = true;
+  hasScene = false;
+  memset(&scene, 0, sizeof(scene));
+  scene.width = widths[resolution];
+  scene.height = heights[resolution];
+  copyText(message, L"Orbit   /   DirectX 12");
+  auto worker = (HANDLE)_beginthreadex(NULL, 0, sceneWorker, NULL, 0, NULL);
+  if (worker)
+    CloseHandle(worker);
+  else {
+    busy = rendering = false;
+    copyText(scene.status, L"Could not start the render thread.");
+  }
+}
+static bool exportFrames(const wchar_t *path) {
+  FILE *f = _wfopen(path, L"wb");
+  if (!f)
+    return false;
+  fprintf(f, "Frame,Frame_ms,Width,Height,Mean_FPS,Low_1_percent_FPS,P99_ms\r\n");
+  for (int i = 0; i < scene.frames; i++)
+    fprintf(f, "%d,%.5f,%d,%d,%.3f,%.3f,%.4f\r\n", i + 1, scene.ms[i], scene.width, scene.height,
+            scene.fps, scene.low, scene.slow);
+  bool good = !ferror(f);
+  return !fclose(f) && good;
+}
+
 static void exportReport() {
   wchar_t path[MAX_PATH] = L"Pulse-results.csv";
+  if (tab == 5)
+    copyText(path, L"Pulse-Orbit.csv");
   OPENFILENAMEW o = {};
   o.lStructSize = sizeof(o);
   o.hwndOwner = win;
@@ -556,7 +601,7 @@ static void exportReport() {
   o.lpstrFilter = L"CSV report\0*.csv\0";
   o.lpstrDefExt = L"csv";
   o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-  if (GetSaveFileNameW(&o) && !csv(path, record))
+  if (GetSaveFileNameW(&o) && !(tab == 5 ? exportFrames(path) : csv(path, record)))
     MessageBox(win, L"Unable to write report.", L"Pulse", MB_ICONERROR);
 }
 static void chooseFolder() {
@@ -1026,6 +1071,84 @@ static void past() {
       L"profiles are not compared.");
 }
 
+static void orbit() {
+  box(32, 87, 936, 183, RGB(28, 30, 48), 15);
+  txt(55, 108, 600, 13, aqua, L"DIRECTX 12     /     3D GRAPHICS", 1);
+  txt(54, 132, 340, 38, white, L"Orbit", 1);
+  txt(55, 187, 566, 16, white, L"Reflective surfaces, rotating rings and procedural lighting.");
+  txt(55, 222, 585, 14, muted, sys.gpu);
+  for (int k = 0; k < 5; k++) {
+    double a = k * .66;
+    int ox = 0, oy = 0;
+    for (int i = 0; i <= 100; i++) {
+      double t = i * .06283185;
+      int x = 808 + int(108 * cos(t) * cos(a) - 31 * sin(t) * sin(a)),
+          y = 177 + int(70 * cos(t) * sin(a) + 29 * sin(t) * cos(a));
+      if (i)
+        stroke(ox, oy, x, y, accents[k % 4], 2);
+      ox = x;
+      oy = y;
+    }
+  }
+  box(790, 159, 36, 36, accents[3], 18);
+  const wchar_t *res[] = {L"1080p", L"1440p", L"4K UHD"};
+  for (int j = 0; j < 3; j++) {
+    int x = 33 + 118 * j;
+    bool on = j == resolution;
+    box(x, 291, 108, 44, on ? aqua : card, 8);
+    txt(x, 303, 108, 15, on ? bg : white, res[j], 1, DT_CENTER);
+    if (!busy)
+      area(31 + j, x, 291, 108, 44);
+  }
+  txt(411, 303, 317, 15, muted, L"1 s warm-up   /   15 s capture");
+  button(busy && !rendering ? -1 : 30, 743, 291, 225, 44,
+         rendering ? L"Stop scene" : L"Run 3D benchmark", true);
+  const wchar_t *keys[] = {L"Average FPS", L"1% low FPS", L"Mean frame time", L"99th percentile"};
+  for (int i = 0; i < 4; i++) {
+    int x = 32 + i * 237;
+    box(x, 360, 225, 94, card, 10);
+    txt(x + 17, 375, 202, 15, muted, keys[i]);
+    wchar_t val[80] = L"—";
+    if (hasScene) {
+      double data[] = {scene.fps, scene.low, scene.mean, scene.slow};
+      fmt(val, 80, L"%.2f%ls", data[i], i > 1 ? L" ms" : L"");
+    }
+    txt(x + 17, 399, 203, 24, white, val, 1);
+  }
+  box(32, 474, 936, 143, card, 10);
+  if (hasScene) {
+    wchar_t note[140];
+    fmt(note, 140, L"Frame times    /    %d × %d    /    %d frames", scene.width, scene.height,
+        scene.frames);
+    txt(50, 485, 631, 15, white, note, 1);
+    double peak = 1;
+    for (int i = 0; i < scene.frames; i++)
+      peak = fmax(peak, scene.ms[i]);
+    fmt(note, 140, L"Peak   %.2f ms", peak);
+    txt(700, 485, 241, 15, muted, note, 0, DT_RIGHT);
+    for (int i = 0; i < 900; i++) {
+      int first = i * scene.frames / 900, last = (i + 1) * scene.frames / 900;
+      double ms = scene.ms[first];
+      for (int j = first + 1; j < last; j++)
+        ms = fmax(ms, scene.ms[j]);
+      int h = 1 + (int)(79 * ms / peak);
+      box(50 + i, 601 - h, 1, h, ms > scene.slow ? accents[3] : aqua);
+    }
+  } else {
+    txt(54, 499, 880, 18, white, rendering ? L"Rendering in a separate window…" : L"Frame times",
+        1);
+    txt(54, 538, 885, 15, muted,
+        L"Keep the scene visible. Press Esc to stop. The preview scales to fit your screen.");
+    txt(54, 566, 885, 15, muted,
+        L"Use Export CSV on this tab to save individual frame timings after the run.");
+  }
+  txt(33, 643, 930, 15, muted,
+      rendering ? L"Waiting for the 3D test to finish…"
+      : scene.status[0]
+          ? scene.status
+          : L"Requires a DirectX 12 device. Results are separate from the main suite.");
+}
+
 static void paint() {
   PAINTSTRUCT ps;
   HDC screen = BeginPaint(win, &ps);
@@ -1039,17 +1162,18 @@ static void paint() {
   for (int j = 0; j < 6; j++)
     stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
   txt(85, 15, 85, 27, white, L"Pulse", 1);
-  txt(166, 24, 70, 13, lime, L"2.1", 1);
-  const wchar_t *nav[] = {L"Overview", L"System", L"Results", L"Monitor", L"History"};
-  for (int i = 0; i < 5; i++) {
-    int x = 222 + 115 * i;
-    area(i == 4 ? 14 : i, x, 8, 112, 50);
-    txt(x, 23, 112, 16, i == tab ? lime : hover == i ? white : muted, nav[i], 1, DT_CENTER);
+  txt(166, 24, 70, 13, lime, L"2.2", 1);
+  const wchar_t *nav[] = {L"Overview", L"System", L"Results", L"Monitor", L"History", L"3D test"};
+  for (int i = 0; i < 6; i++) {
+    int x = 214 + 99 * i;
+    int id = i >= 4 ? i + 10 : i;
+    area(id, x, 8, 98, 50);
+    txt(x, 23, 98, 16, i == tab ? lime : hover == id ? white : muted, nav[i], 1, DT_CENTER);
     if (tab == i)
-      box(x + 12, 63, 88, 3, lime);
+      box(x + 10, 63, 78, 3, lime);
   }
   box(0, 66, W, 1, line);
-  button(completed && !busy ? 7 : -1, 820, 13, 148, 40, L"Export CSV");
+  button((tab == 5 ? hasScene : completed > 0) && !busy ? 7 : -1, 820, 13, 148, 40, L"Export CSV");
   if (!tab)
     dashboard();
   else if (tab == 1)
@@ -1058,8 +1182,10 @@ static void paint() {
     results();
   else if (tab == 3)
     monitor();
-  else
+  else if (tab == 4)
     past();
+  else
+    orbit();
   for (int j = 0; j < nh; j++)
     if (focus == hits[j].id) {
       auto r = hits[j];
@@ -1115,13 +1241,17 @@ static void run() {
 static void action(int id) {
   if (id < 0)
     return;
-  if (id == 20 || id == 21) {
+  if (id == 30)
+    startScene();
+  else if (!busy && id >= 31 && id <= 33)
+    resolution = id - 31;
+  else if (id == 20 || id == 21) {
     if (id == 20 && selected)
       selected--;
     if (id == 21 && selected + 1 < runs)
       selected++;
-  } else if (id < 4 || id == 14) {
-    tab = id == 14 ? 4 : id;
+  } else if (id < 4 || id == 14 || id == 15) {
+    tab = id >= 14 ? id - 10 : id;
     if (tab == 1)
       checkVolume();
   } else if (id == 4)
@@ -1131,7 +1261,7 @@ static void action(int id) {
       extended = !extended;
     if (id == 6)
       chooseFolder();
-    if (id == 7 && completed)
+    if (id == 7 && (tab == 5 ? hasScene : completed > 0))
       exportReport();
     if (id >= 10 && id < 14)
       enabled[id - 10] = !enabled[id - 10];
@@ -1219,6 +1349,15 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
       refresh();
     return 0;
   }
+  case SCENE_DONE:
+    busy = rendering = false;
+    hasScene = a;
+    copyText(message, hasScene ? L"Orbit complete" : L"Orbit ended");
+    if (closing)
+      DestroyWindow(w);
+    else
+      refresh();
+    return 0;
   case WM_CLOSE:
     if (busy) {
       closing = true;
@@ -1254,7 +1393,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
   RECT r = {0, 0, px(W), px(H)};
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.1   /   PC Benchmark", style, CW_USEDEFAULT,
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.2   /   PC Benchmark", style, CW_USEDEFAULT,
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
   if (!w)
     return 1;

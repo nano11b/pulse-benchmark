@@ -1,4 +1,4 @@
-Pulse 2.1  |  Windows 10/11 x64
+Pulse 2.2  |  Windows 10/11 x64
 
 Open the portable executable. It is unsigned. No browser, installation, extra
 runtime or administrator access is required. To build, install Zig 0.13.0 on
@@ -38,3 +38,22 @@ History compares each completed run with its immediate predecessor. It stores
 up to 20 records (timestamp, profile, CPU, GPU, drive letter, medians) in
 %LOCALAPPDATA%\PulseBench\runs21.dat. To reset, close Pulse and delete this
 file. Compare under the same conditions. Missing scores appear as dashes.
+
+Orbit  /  DirectX 12
+Open 3D test, choose 1920x1080, 2560x1440 or 3840x2160 and start.
+Orbit renders a procedural 3D sculpture using signed distance fields and
+a second reflection ray in a pixel shader. The render target uses the
+selected resolution even when the window is smaller. A DirectX 12 device
+at feature level 11_0 or above and the Windows shader compiler are required.
+No DXR hardware is required. Keep the window visible. Esc stops the test.
+
+The test warms up for one second then captures 15 seconds of frame intervals.
+Each interval includes CPU work, presentation and waiting for GPU completion.
+The window uses Present(0,0). Compositor, driver and display limits may apply.
+Average FPS is total frames divided by capture time. The 1% low uses the
+reciprocal of the mean duration of the slowest 1% of frames (rounded up).
+P99 is the nearest-rank 99th percentile frame time. The chart groups samples
+by peak duration. Compare the same resolution and display setup across runs.
+This measures Orbit's rendering workload and does not predict game FPS.
+Orbit results stay separate from suite history. On the 3D test tab Export
+CSV saves one row per captured frame. Save before starting another 3D run.
