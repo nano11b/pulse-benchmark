@@ -25,3 +25,6 @@ node_modules/
 cloud/public/v1/
 *.seed
 pulse-cloud
+cloud/wrangler.production.json
+.dev.vars.*
+.env.*

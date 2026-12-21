@@ -1,9 +1,38 @@
-# Optional Pulse Cloud
+# Pulse Cloud
 
-Local-first setup for an owner and optional invited members. The included Worker uses Cloudflare
-Static Assets for downloads and D1 for private results. No service URL, real
-database ID, credentials or signing keys are bundled. No telemetry is sent
-by default. This is a local development configuration, not a live service.
+[Download Pulse](https://pulse-benchmark.labspool.workers.dev/) · [Service status](https://pulse-benchmark.labspool.workers.dev/health) · [Release checksums](https://github.com/nano11b/pulse-benchmark/blob/aa0f866938b8e92e56a2bf7ddbf222b7ba066223/Pulse-3.2-SHA256SUMS.txt)
+
+The public Worker serves a download page and signed update feeds. D1 history,
+uploads and the member leaderboard require authentication. There is no open
+registration. The desktop apps stay offline until configured.
+
+## Connect to the public updater
+
+Check the [verification key](https://github.com/nano11b/pulse-benchmark/blob/aa0f866938b8e92e56a2bf7ddbf222b7ba066223/Pulse-update-key.txt)
+on GitHub before enabling updates. These commands affect the current shell.
+They do not send your benchmark results or install anything.
+
+In PowerShell from the extracted Windows ZIP, run
+
+```powershell
+$env:PULSE_URL = "https://pulse-benchmark.labspool.workers.dev"
+$env:PULSE_UPDATE_KEY = "f3ba592bbf20945bcae410075abcd06d12ee0a61abc969d1a86c8ff65e51a956"
+.\pulse-cloud.exe check
+```
+
+On Debian, run
+
+```sh
+export PULSE_URL=https://pulse-benchmark.labspool.workers.dev
+export PULSE_UPDATE_KEY=f3ba592bbf20945bcae410075abcd06d12ee0a61abc969d1a86c8ff65e51a956
+pulse-cloud check
+```
+
+Set `PULSE_AUTO_UPDATE=1` in the same shell before launching
+`Pulse-online.cmd` or `pulse-benchmark` for automatic checks and verified
+downloads. Use the full ZIP for the Windows helper and launcher. A member
+token is only needed for results features. Keep tokens private and remove
+them from your environment before switching service origins.
 
 ## Build the helper
 
@@ -38,7 +67,7 @@ credentials over a non-local plain HTTP connection.
 Set `PULSE_URL` and a random `PULSE_RESULTS_TOKEN` with at least 32 characters
 only on your own devices. Keep the token out of source, executables, distributed
 archives and shell history. It grants read, write and delete access to every
-result in this single-owner database. Never distribute it to app users.
+result on the original owner-only API. Never distribute it to app users.
 
 For a local trial in `cloud/`, use the generated .dev.vars and an original suite
 CSV exported from Results on the same platform as the client.
@@ -170,11 +199,38 @@ Windows Authenticode or a Debian archive signature.
   executable is preserved for rollback. The Windows feed carries the app
   executable only. Use the full ZIP for the matching helper and launcher.
 
-## Future hosting
+## Deploy your own public Worker
 
-To go live later, provision a D1 database and replace the placeholder
-database_id in wrangler.jsonc. Apply schema.sql to that database and store
-PULSE_RESULTS_TOKEN as a Worker secret. Configure access restrictions and
-rate limits appropriate for your account before deploying the Worker and
-signed assets. Use the resulting HTTPS origin for clients. Never use a test
-signing key or a development token in production.
+The production bundle serves the signed manifests in `release.js` and
+streams the exact GitHub artifacts pinned in `homepage.js`. It never forwards
+client headers or query parameters to GitHub. The local Wrangler configuration
+uses a separate Static Assets binding for testing future signed releases.
+The two modes use the same authentication and database schema.
+
+Use the Cloudflare dashboard or authenticated Wrangler to create a D1
+database named `pulse-results`. In `cloud/`, run the following commands
+after installing dependencies and setting `PULSE_D1_ID` to your database UUID.
+Choose a unique Worker name in wrangler.jsonc for a separate deployment.
+
+```sh
+node production.mjs
+npx wrangler deploy --dry-run --config wrangler.production.json
+npx wrangler d1 execute pulse-results --remote --config wrangler.production.json --file=schema.sql
+npx wrangler deploy --config wrangler.production.json
+npx wrangler secret put PULSE_RESULTS_TOKEN --config wrangler.production.json
+```
+
+Set the owner secret once through the secure prompt, using a new random value.
+Never reuse local development credentials. Add the optional `PULSE_MEMBERS`
+secret the same way. Deployments preserve existing secrets. Keep
+`wrangler.production.json` local. The rate limiter allows 120 requests to
+private routes per minute per client IP at each Cloudflare location. The
+Worker samples operational logs and traces. No application logs contain
+request bodies or credentials.
+
+For a new release, sign both artifacts with the publisher seed, verify the
+downloads by SHA-256, then update the pinned GitHub commit, filenames,
+version labels and both signed manifest objects before redeploying. Keep
+the original signing seed backed up privately. Verify both public URLs
+against the signed hashes after a release. The `/health` route checks Worker
+liveness only. Use an authenticated `pulse-cloud history` to check D1.

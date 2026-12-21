@@ -2,8 +2,39 @@
   "name": "pulse-benchmark",
   "main": "worker.js",
   "compatibility_date": "2025-10-01",
-  "assets": {"directory":"./public","binding":"ASSETS","run_worker_first":true},
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
   "d1_databases": [
-    {"binding":"DB","database_name":"pulse-results","database_id":"00000000-0000-0000-0000-000000000000"}
-  ]
+    {
+      "binding": "DB",
+      "database_name": "pulse-results",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.05,
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.01
+    }
+  },
+  "ratelimits": [
+    {
+      "name": "PRIVATE_LIMIT",
+      "namespace_id": "321084",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    }
+  ],
+  "placement": {
+    "mode": "smart"
+  }
 }

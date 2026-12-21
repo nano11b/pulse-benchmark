@@ -2,7 +2,7 @@
 
 Pulse 3.2 benchmarks Windows 10/11 x64 and Debian amd64. Both ports use the same native CPU and memory workloads. Graphics use DirectX on Windows and OpenGL on Debian. Local benchmarks do not require a connection.
 
-**New in 3.2** — GPU selection, read-only SMART diagnostics, regression warnings, PDF reports, private history sync and opt-in community comparisons. Cloudflare support is configured for local development. No hosted service or credentials are included.
+**New in 3.2** — GPU selection, read-only SMART diagnostics, regression warnings, PDF reports, private history sync and opt-in community comparisons. [Download Pulse 3.2](https://pulse-benchmark.labspool.workers.dev/) for Windows and Debian. The public Cloudflare service provides signed updates. Private sync and leaderboards require a member token.
 
 - [Debian installation, CLI and build instructions](linux/README.md)
 - [Windows user guide](README.txt)

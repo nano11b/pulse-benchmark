@@ -1,4 +1,6 @@
 // Version 1 remains owner-only. Version 2 uses separate member histories.
+import {homepage,files} from './homepage.js';
+import {release} from './release.js';
 const json = (body, status = 200) => Response.json(body, {
   status, headers: {"Cache-Control":"private, no-store"}
 });
@@ -26,13 +28,34 @@ async function authorized(request, token) {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (req.method === 'GET' && path === '/') return homepage();
+    if (req.method === 'GET' && path === '/health') {
+      return json({service:'pulse-benchmark',status:'ok'});
+    }
     if (req.method === 'GET' && download.test(path)) {
-      const res = await env.ASSETS.fetch(req);
+      // Local/staged uploads can supply Static Assets. The public deployment
+      // uses immutable GitHub packages and signed manifests bundled with code.
+      let res;
+      if (env.ASSETS) {
+        res = await env.ASSETS.fetch(req);
+      } else {
+        const [,os,file] = download.exec(path);
+        const entry = release[os];
+        if (file === 'manifest.json') return json(entry.manifest);
+        if (file !== entry.artifact) return json({error:'No release'},404);
+        // Do not forward any incoming cookies, credentials or query strings.
+        res = await fetch(files + '/' + entry.filename, {redirect:'manual'});
+      }
       if (res.status !== 200) return json({error:'No release'},404);
       return new Response(res.body,{headers:{
         'Content-Type':path.endsWith('.json')?'application/json':'application/octet-stream',
         'Cache-Control':'no-cache', 'X-Content-Type-Options':'nosniff'
       }});
+    }
+    if (env.PRIVATE_LIMIT && (path.startsWith('/v2/') || path.startsWith('/v1/results'))) {
+      const key = req.headers.get('CF-Connecting-IP') || 'local';
+      const {success} = await env.PRIVATE_LIMIT.limit({key});
+      if (!success) return json({error:'Too many requests'},429);
     }
     if (path.startsWith("/v2/")) return community(req,env,new URL(req.url));
     const route = /^\/v1\/results(?:\/([0-9a-f-]{36}))?$/.exec(path);
