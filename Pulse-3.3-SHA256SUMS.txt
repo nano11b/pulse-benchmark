@@ -1,0 +1,3 @@
+02c56dfd230332ad47fb9a3319da786dd9d0d6ffa47ba9b25c15145257dadf93  Pulse-3.3.exe
+0e28f1c33830b64da9b255b290be3606578d2eb0a270e3d97ebaadbe0e9a321d  Pulse-3.3-Windows-x64.zip
+e32be63dc8bc6d56b5589cb9854ae616cd8769a38ca8f07baab61536326d0eb5  pulse-benchmark_3.3.0-1_amd64.deb
