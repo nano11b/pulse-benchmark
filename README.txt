@@ -1,4 +1,4 @@
-Pulse 2.3  |  Windows 10/11 x64
+Pulse 3.0  |  Windows 10/11 x64
 
 Open the portable executable. It is unsigned. No browser, installation, extra
 runtime or administrator access is required. To build, install Zig 0.13.0 on
@@ -8,7 +8,7 @@ Select test cards, select Quick or Extended, then run the benchmark.
 Tab and Space also work. Escape requests cancellation after the current batch.
 Results shows passes and medians. Export CSV writes the most recent run.
 Close other workloads and use the same power mode, version and settings for
-comparisons. No global scores are estimated.
+comparisons. Scores are relative to your chosen reference.
 
 Quick takes one 1-second compute sample. Extended uses three 2-second samples.
 CPU measures double-precision Mandelbrot iterations using one worker or up to
@@ -84,3 +84,35 @@ are cumulative. Percent rate compares the late and early thirds of sampled
 throughput, excluding boundary intervals. Background work and power management
 also affect rate. A slowdown alone cannot diagnose throttling or failure.
 Export CSV from Stress before the next stress run to keep the sample log.
+
+Scores  /  comparing PCs
+1. With all four cards enabled, click Quick to switch to Extended. Run all 12
+   tests. Extended takes the median of three samples, Quick takes one.
+2. Open Scores. Each profile keeps its own 1,000-point reference. The first
+   usable run for that profile is pinned unless a reference already exists.
+   On upgrade Pulse first looks for the oldest complete run in local history.
+   To change it, select a run in History and click Set as reference. Stay in
+   History and use View scores to inspect any saved run against that profile.
+3. To compare machines, choose Export CSV on Results on the reference PC.
+   On the other PC, open Scores and click Import reference CSV. This sets
+   the reference for the imported profile. Run that same profile. The importer
+   accepts original suite CSV files exported by Pulse 2.x and 3.0, and checks
+   units, profile, identifiers and medians. Use files from trusted sources.
+   Pulse cannot verify that someone else's reported hardware or data is true.
+4. Click Test details for each median and point value. Export CSV from Scores
+   produces a comparison report. To share measurements use Results instead.
+
+A reference result scores 1,000. A higher result is faster on this workload.
+Multiply the measured rate divided by the reference rate by 1,000. For
+latency, divide reference time by measured time instead. Each component uses
+the geometric mean of its test scores. The overall index is the geometric
+mean of the four component scores, weighting them equally. Orbit and stress
+tests do not affect this index. No population rankings or price estimates.
+Results on different references cannot be compared directly.
+
+A group requires all its tests and the overall score requires all 12.
+If an initial reference is partial, run all tests and set the complete run
+as reference from History. Stopped runs do not replace the scored run.
+Quick and Extended reference metadata and medians are stored locally in
+%LOCALAPPDATA%\PulseBench\ref3-q.dat and ref3-e.dat. Local history remains
+compatible with 2.1 and later. No imported files are uploaded.

@@ -838,8 +838,12 @@ static bool exportLoad(const wchar_t *path) {
   return !fclose(f) && ok;
 }
 
+static bool writeScore(const wchar_t *);
+static bool canScore();
 static void exportReport() {
   wchar_t path[MAX_PATH] = L"Pulse-results.csv";
+  if (tab == 7)
+    copyText(path, L"Pulse-Scores.csv");
   if (tab == 6)
     copyText(path, L"Pulse-Stress.csv");
   if (tab == 5)
@@ -852,7 +856,8 @@ static void exportReport() {
   o.lpstrFilter = L"CSV report\0*.csv\0";
   o.lpstrDefExt = L"csv";
   o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-  if (GetSaveFileNameW(&o) && !(tab == 6   ? exportLoad(path)
+  if (GetSaveFileNameW(&o) && !(tab == 7   ? writeScore(path)
+                                : tab == 6 ? exportLoad(path)
                                 : tab == 5 ? exportFrames(path)
                                            : csv(path, record)))
     MessageBox(win, L"Unable to write report.", L"Pulse", MB_ICONERROR);
@@ -1049,6 +1054,8 @@ static void dashboard() {
   button(4, 55, 185, 173, 44, busy ? stopped() ? L"Stopping…" : L"Stop run" : L"Run benchmark",
          true);
   button(busy ? -1 : 5, 240, 185, 138, 44, extended ? L"Extended    ↕" : L"Quick    ↕");
+  if (!busy && completed && !record.interrupted)
+    button(17, 757, 185, 186, 44, L"View scores  →");
   if (total && !testing && !rendering)
     box(52, 247, 896 * completed / total, 3, lime);
   int n = 0;
@@ -1090,6 +1097,7 @@ static void hardware() {
 }
 static void results() {
   txt(32, 87, 650, 28, white, L"Benchmark results", 1);
+  button(17, 760, 89, 208, 41, L"View scores  →");
   if (!record.config.passes) {
     txt(33, 140, 900, 17, muted, L"Run a benchmark to see measurements here.");
     button(0, 33, 194, 190, 42, L"Back to overview", true);
@@ -1272,6 +1280,411 @@ static void remember() {
   if (!fclose(f) && wrote)
     persisted = MoveFileExW(temp, histPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
+// Ratios only compare identical tests and profiles. All four groups receive
+// equal weight, independent of how many measurements each group contains.
+static Entry bases[2];
+static bool details, volatileBase[2];
+static int compareIndex;
+static wchar_t scoreNotice[160];
+static double ratio(const Entry &a, const Entry &b, int i) {
+  if (a.passes != b.passes || !(a.score[i] > 0 && b.score[i] > 0))
+    return 0;
+  return i == 7 ? b.score[i] / a.score[i] : a.score[i] / b.score[i];
+}
+static double component(const Entry &a, const Entry &b, int group) {
+  double sum = 0;
+  for (int j = beginAt[group]; j < beginAt[group + 1]; j++) {
+    double r = ratio(a, b, j);
+    if (!r || !isfinite(r))
+      return 0;
+    sum += log(r);
+  }
+  return 1000. * exp(sum / (beginAt[group + 1] - beginAt[group]));
+}
+static double overall(const Entry &a, const Entry &b) {
+  double sum = 0;
+  for (int g = 0; g < 4; g++) {
+    double v = component(a, b, g);
+    if (!v)
+      return 0;
+    sum += log(v / 1000.);
+  }
+  return 1000. * exp(sum / 4.);
+}
+static bool usable(const Entry &e) {
+  if ((e.passes != 1 && e.passes != 3) || !e.date[0] || !e.processor[0] || !e.gpu[0])
+    return false;
+  for (double v : e.score)
+    if (!isfinite(v) || v < 0 || v > 1e15 || (v > 0 && v < .000001))
+      return false;
+  for (int g = 0; g < 4; g++)
+    if (component(e, e, g) > 0)
+      return true;
+  return false;
+}
+static bool referencePath(int slot, wchar_t *out) {
+  if (!histPath[0])
+    return false;
+  wcscpy(out, histPath);
+  wchar_t *end = wcsrchr(out, 92);
+  if (!end)
+    return false;
+  wcscpy(end + 1, slot ? L"ref3-e.dat" : L"ref3-q.dat");
+  return true;
+}
+static void pin(const Entry &e) {
+  int slot = e.passes == 3;
+  bases[slot] = e;
+  volatileBase[slot] = true;
+  wchar_t path[MAX_PATH];
+  if (!referencePath(slot, path))
+    return;
+  wchar_t tmp[MAX_PATH];
+  fmt(tmp, MAX_PATH, L"%ls.tmp", path);
+  FILE *f = _wfopen(tmp, L"wb");
+  if (!f)
+    return;
+  bool done = fwrite(&e, sizeof(e), 1, f) == 1;
+  if (!fclose(f) && done &&
+      MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    volatileBase[slot] = false;
+}
+static void initialReferences() {
+  for (int slot = 0; slot < 2; slot++) {
+    wchar_t path[MAX_PATH];
+    if (!referencePath(slot, path))
+      continue;
+    FILE *f = _wfopen(path, L"rb");
+    if (f) {
+      Entry e = {};
+      bool ok = fread(&e, sizeof(e), 1, f) == 1;
+      fclose(f);
+      e.date[59] = e.processor[159] = e.gpu[159] = 0;
+      if (ok && e.passes == (slot ? 3 : 1) && usable(e))
+        bases[slot] = e;
+    }
+  }
+  for (int i = runs - 1; i >= 0; i--) {
+    const Entry &e = history[i];
+    if (!bases[e.passes == 3].passes && usable(e) && overall(e, e))
+      pin(e);
+  }
+}
+static void afterRun() {
+  if (!runs || record.interrupted || !completed)
+    return;
+  compareIndex = 0;
+  details = false;
+  scoreNotice[0] = 0;
+  auto &e = history[0];
+  if (usable(e) && !bases[e.passes == 3].passes)
+    pin(e);
+}
+// Accept the original Pulse suite CSV with ordinary or escaped quoted fields.
+static bool splitRow(char *row, char **cols, int count) {
+  char *p = row;
+  for (int i = 0; i < count; i++) {
+    cols[i] = p;
+    char *w = p;
+    if (*p == '"') {
+      p++;
+      for (;;) {
+        if (!*p)
+          return false;
+        if (*p == '"') {
+          p++;
+          if (*p != '"')
+            break;
+        }
+        *w++ = *p++;
+      }
+    } else
+      while (*p && *p != ',') {
+        if (*p == '"')
+          return false;
+        *w++ = *p++;
+      }
+    if (i + 1 < count) {
+      if (*p != ',')
+        return false;
+      p++;
+    } else if (*p)
+      return false;
+    *w = 0;
+  }
+  return true;
+}
+static bool parsePositive(const char *s, double &x) {
+  char *end = nullptr;
+  x = strtod(s, &end);
+  return end && *end == 0 && end != s && isfinite(x) && x >= .000001 && x <= 1e15;
+}
+static bool readSuite(FILE *f, Entry &out) {
+  const char *header =
+      "Date,Group,Test,Unit,Median,Pass 1,Pass 2,Pass 3,Status,Workers,Profile,CPU,GPU,Volume";
+  char row[8192], *cols[14];
+  int rows = 0;
+  bool visited[N] = {};
+  out = {};
+  if (fseek(f, 0, SEEK_END) || ftell(f) > 100000 || fseek(f, 0, SEEK_SET))
+    return false;
+  if (!fgets(row, sizeof(row), f))
+    return false;
+  row[strcspn(row, "\r\n")] = 0;
+  if (strcmp(row + (strncmp(row, "\xef\xbb\xbf", 3) ? 0 : 3), header))
+    return false;
+  while (fgets(row, sizeof(row), f)) {
+    row[strcspn(row, "\r\n")] = 0;
+    if (!row[0])
+      continue;
+    if (rows == N || !splitRow(row, cols, 14))
+      return false;
+    auto get = [&](int index, wchar_t *dest, int n) {
+      return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, cols[index], -1, dest, n) > 0;
+    };
+    wchar_t name[64], group[64], unit[64], date[60], processor[160], device[160];
+    if (!get(0, date, 60) || !get(1, group, 64) || !get(2, name, 64) || !get(3, unit, 64) ||
+        !get(11, processor, 160) || !get(12, device, 160))
+      return false;
+    int i = 0;
+    while (i < N && wcscmp(jobs[i], name))
+      i++;
+    if (i == N || visited[i] || wcscmp(group, groups[groupOf(i)]) || wcscmp(unit, units[i]))
+      return false;
+    visited[i] = true;
+    int passes = !strcmp(cols[10], "Quick") ? 1 : !strcmp(cols[10], "Extended") ? 3 : 0;
+    if (!passes || strlen(cols[13]) > 2)
+      return false;
+    if (!rows) {
+      copyText(out.date, date);
+      copyText(out.processor, processor);
+      copyText(out.gpu, device);
+      out.passes = passes;
+      out.drive = cols[13][0];
+    }
+    if (out.passes != passes || wcscmp(out.date, date) || wcscmp(out.processor, processor) ||
+        wcscmp(out.gpu, device) || out.drive != cols[13][0])
+      return false;
+    rows++;
+    if (!strcmp(cols[8], "Unavailable") && !cols[4][0])
+      continue;
+    if (strcmp(cols[8], "OK") || !parsePositive(cols[4], out.score[i]))
+      return false;
+    Record check = {};
+    check.count[i] = passes;
+    for (int j = 0; j < passes; j++)
+      if (!parsePositive(cols[5 + j], check.sample[i][j]))
+        return false;
+    if (fabs(check.score(i) - out.score[i]) > .00001)
+      return false;
+  }
+  return !ferror(f) && usable(out);
+}
+static void setReference(const Entry &e) {
+  if (!usable(e)) {
+    copyText(scoreNotice, L"No complete component was measured in this run.");
+    tab = 7;
+    return;
+  }
+  pin(e);
+  scoreNotice[0] = 0;
+  details = false;
+  tab = 7;
+  compareIndex = 0;
+  while (compareIndex < runs && history[compareIndex].passes != e.passes)
+    compareIndex++;
+  if (compareIndex == runs) {
+    compareIndex = 0;
+    extended = e.passes == 3;
+    fmt(scoreNotice, 160, L"%ls reference set. Run that profile from Overview to compare.",
+        extended ? L"Extended" : L"Quick");
+  }
+}
+static void importReference() {
+  wchar_t path[MAX_PATH] = {};
+  OPENFILENAMEW o = {};
+  o.lStructSize = sizeof(o);
+  o.hwndOwner = win;
+  o.lpstrFile = path;
+  o.nMaxFile = MAX_PATH;
+  o.lpstrTitle = L"Set reference from a Pulse suite CSV";
+  o.lpstrFilter = L"Pulse suite CSV\0*.csv\0";
+  o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+  if (!GetOpenFileNameW(&o))
+    return;
+  FILE *f = _wfopen(path, L"rb");
+  Entry e = {};
+  bool ok = f && readSuite(f, e);
+  if (f)
+    fclose(f);
+  if (!ok) {
+    MessageBox(win,
+               L"Select an unedited Pulse suite CSV from Results with at least one complete "
+               L"component. Stopped runs and other report types cannot be imported.",
+               L"Cannot set reference", MB_ICONWARNING);
+    return;
+  }
+  setReference(e);
+}
+static bool writeScore(const wchar_t *path) {
+  const Entry &a = history[compareIndex], &b = bases[a.passes == 3];
+  if (!b.passes)
+    return false;
+  FILE *f = _wfopen(path, L"wb");
+  if (!f)
+    return false;
+  fputs("Profile,Component,Test,Unit,Current,Reference,Index_1000,Run,Reference_run,Current_CPU,"
+        "Current_GPU,Reference_CPU,Reference_GPU\r\n",
+        f);
+  auto metadata = [&]() {
+    const wchar_t *fields[] = {a.date, b.date, a.processor, a.gpu, b.processor, b.gpu};
+    for (auto s : fields) {
+      char buf[1024] = {};
+      WideCharToMultiByte(CP_UTF8, 0, s, -1, buf, sizeof(buf), nullptr, nullptr);
+      fputs(",\"", f);
+      if (*buf && strchr("=+-@\t\r ", *buf))
+        fputc(39, f);
+      for (auto p = buf; *p; p++) {
+        if (*p == '"')
+          fputc('"', f);
+        fputc(*p, f);
+      }
+      fputc('"', f);
+    }
+    fputs("\r\n", f);
+  };
+  auto profile = a.passes == 1 ? "Quick" : "Extended";
+  for (int i = 0; i < N; i++) {
+    fprintf(f, "%s,%ls,%ls,%ls,", profile, groups[groupOf(i)], jobs[i], units[i]);
+    if (a.score[i])
+      fprintf(f, "%.5f", a.score[i]);
+    fputc(',', f);
+    if (b.score[i])
+      fprintf(f, "%.5f", b.score[i]);
+    fputc(',', f);
+    if (ratio(a, b, i))
+      fprintf(f, "%.3f", 1000 * ratio(a, b, i));
+    metadata();
+  }
+  for (int g = 0; g <= 4; g++) {
+    double score = g == 4 ? overall(a, b) : component(a, b, g);
+    fprintf(f, "%s,%ls,Summary,,,,", profile, g == 4 ? L"Overall" : groups[g]);
+    if (score)
+      fprintf(f, "%.3f", score);
+    metadata();
+  }
+  bool ok = !ferror(f);
+  return !fclose(f) && ok;
+}
+static bool canScore() { return runs && bases[history[compareIndex].passes == 3].passes; }
+static void scorePage() {
+  wchar_t t[260];
+  txt(32, 88, 345, 27, white, L"Performance scores", 1);
+  button(runs ? 53 : -1, 397, 87, 148, 41, details ? L"Summary" : L"Test details");
+  button(14, 557, 87, 158, 41, L"Choose run");
+  button(busy ? -1 : 51, 727, 87, 241, 41, L"Import reference CSV", true);
+  if (!runs) {
+    box(32, 162, 936, 279, card, 15);
+    txt(58, 190, 830, 23, lime, L"Start with a measured reference", 1);
+    txt(58, 239, 864, 16, white,
+        L"Run all 12 tests to establish 1,000 points for this PC, or import another PC’s Pulse "
+        L"results first.");
+    txt(58, 275, 854, 16, muted,
+        L"Use Extended for three samples per test. Quick and Extended scores use separate "
+        L"references.");
+    txt(58, 311, 846, 15, aqua, scoreNotice);
+    button(0, 58, 364, 201, 45, L"Go to Overview", true);
+    return;
+  }
+  const Entry &a = history[compareIndex], &b = bases[a.passes == 3];
+  bool ready = b.passes != 0;
+  double index = overall(a, b);
+  bool same = ready && !wcscmp(a.date, b.date) && !wcscmp(a.processor, b.processor) &&
+              !memcmp(a.score, b.score, sizeof(a.score));
+  fmt(t, 260, L"%ls    /    %ls", a.passes == 3 ? L"Extended medians" : L"Quick measurements",
+      same ? L"This run is the reference" : L"1,000 points = reference performance");
+  txt(33, 139, 930, 15, muted, t);
+  if (details) {
+    box(32, 179, 936, 424, card, 12);
+    const wchar_t *titles[] = {L"COMPONENT", L"TEST", L"UNIT", L"RUN", L"REFERENCE", L"POINTS"};
+    int left[] = {52, 193, 375, 495, 646, 797};
+    for (int j = 0; j < 6; j++)
+      txt(left[j], 193, 138, 13, muted, titles[j], 1, j < 3 ? DT_LEFT : DT_RIGHT);
+    for (int i = 0; i < N; i++) {
+      int y = 228 + 31 * i, g = groupOf(i);
+      if (i == beginAt[g]) {
+        box(52, y - 8, 890, 1, line);
+        txt(52, y, 130, 15, accents[g], groups[g], 1);
+      }
+      txt(193, y, 177, 15, white, jobs[i]);
+      txt(375, y, 115, 15, muted, units[i]);
+      double vals[] = {a.score[i], b.score[i], 1000 * ratio(a, b, i)};
+      for (int j = 0; j < 3; j++) {
+        if (vals[j])
+          fmt(t, 260, j == 2 ? L"%.0f" : L"%.2f", vals[j]);
+        else
+          copyText(t, L"—");
+        txt(left[j + 3], y, 138, 15, j == 2 ? lime : white, t, 1, DT_RIGHT);
+      }
+    }
+  } else {
+    box(32, 175, 936, 140, RGB(23, 36, 30), 14);
+    txt(54, 194, 261, 13, lime, L"OVERALL INDEX", 1);
+    if (index)
+      fmt(t, 260, L"%.0f", index);
+    else
+      copyText(t, L"—");
+    txt(52, 214, 238, 42, white, t, 1);
+    if (index)
+      fmt(t, 260, L"%+.1f%% vs reference", index / 10 - 100);
+    else
+      copyText(t, L"Needs all 12 tests");
+    txt(54, 274, 260, 15, index && index >= 1000 ? lime : muted, t, 1);
+    for (int g = 0; g < 4; g++) {
+      int x = 311 + g * 161;
+      double pts = component(a, b, g);
+      txt(x, 197, 147, 15, muted, groups[g], 1);
+      if (pts)
+        fmt(t, 260, L"%.0f", pts);
+      else
+        copyText(t, L"—");
+      txt(x, 225, 150, 26, white, t, 1);
+      box(x, 275, 136, 6, line, 3);
+      if (pts)
+        box(x, 275, (int)fmin(136., pts * .068), 6, accents[g], 3);
+      box(x + 67, 271, 2, 14, white);
+    }
+    for (int i = 0; i < 2; i++) {
+      const Entry &e = i ? b : a;
+      int x = 32 + i * 475;
+      box(x, 334, 461, 191, card, 12);
+      txt(x + 20, 351, 403, 14, i ? aqua : lime,
+          i ? L"REFERENCE   /   1,000 POINTS" : L"SELECTED RUN", 1);
+      if (!e.passes) {
+        txt(x + 20, 393, 420, 16, white, L"Choose a reference from History or import a CSV.");
+      } else {
+        txt(x + 20, 381, 421, 17, white, e.date, 1);
+        txt(x + 20, 418, 421, 15, white, e.processor);
+        txt(x + 20, 448, 421, 15, white, e.gpu);
+        fmt(t, 260, L"Storage   %lc:     /     %ls", e.drive ? e.drive : L'?',
+            e.passes == 1 ? L"Quick" : L"Extended");
+        txt(x + 20, 481, 421, 14, muted, t);
+      }
+    }
+    txt(33, 547, 930, 15, white,
+        L"The four components count equally. Each uses the geometric mean of its test ratios, with "
+        L"latency inverted.");
+    txt(33, 578, 930, 14, muted,
+        L"Bars mark 1,000 at the midpoint and cap at 2,000. Dashes indicate missing tests. Compare "
+        L"scores using the same reference.");
+  }
+  const wchar_t *hint = volatileBase[a.passes == 3]
+                            ? L"Reference is available for this session only."
+                            : L"Use Results to share a suite CSV with another PC. Export here to "
+                              L"save this comparison.";
+  txt(33, 632, 933, 15, scoreNotice[0] ? accents[3] : muted, scoreNotice[0] ? scoreNotice : hint);
+}
+
 static void past() {
   txt(32, 90, 400, 27, white, L"Run history", 1);
   if (!runs) {
@@ -1283,6 +1696,8 @@ static void past() {
   fmt(t, 160, L"%d of %d   /   %ls", selected + 1, runs,
       persisted ? L"Saved locally" : L"Session only");
   txt(33, 131, 640, 15, muted, t);
+  button(busy ? -1 : 52, 308, 94, 149, 42, L"View scores");
+  button(busy ? -1 : 50, 469, 94, 207, 42, L"Set as reference");
   button(selected ? 20 : -1, 693, 94, 128, 42, L"Newer");
   button(selected + 1 < runs ? 21 : -1, 836, 94, 131, 42, L"Older");
   Entry &a = history[selected];
@@ -1519,25 +1934,26 @@ static void paint() {
   for (int j = 0; j < 6; j++)
     stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
   txt(85, 15, 85, 27, white, L"Pulse", 1);
-  txt(166, 24, 70, 13, lime, L"2.3", 1);
+  txt(166, 24, 70, 13, lime, L"3.0", 1);
   const wchar_t *nav[] = {L"Overview", L"System",  L"Results", L"Monitor",
-                          L"History",  L"3D test", L"Stress"};
-  for (int i = 0; i < 7; i++) {
-    int x = 204 + 87 * i;
+                          L"History",  L"3D test", L"Stress",  L"Scores"};
+  for (int i = 0; i < 8; i++) {
+    int x = 197 + 79 * i;
     int id = i >= 4 ? i + 10 : i;
-    area(id, x, 8, 87, 50);
-    txt(x, 23, 87, 15, i == tab ? lime : hover == id ? white : muted, nav[i], 1, DT_CENTER);
+    area(id, x, 8, 79, 50);
+    txt(x, 23, 79, 14, i == tab ? lime : hover == id ? white : muted, nav[i], 1, DT_CENTER);
     if (tab == i)
-      box(x + 9, 63, 69, 3, lime);
+      box(x + 8, 63, 63, 3, lime);
   }
   box(0, 66, W, 1, line);
-  button((tab == 6   ? load.n > 0
+  button((tab == 7   ? canScore()
+          : tab == 6 ? load.n > 0
           : tab == 5 ? hasScene
                      : completed > 0) &&
                  !busy
              ? 7
              : -1,
-         820, 13, 148, 40, L"Export CSV");
+         839, 13, 136, 40, L"Export CSV");
   if (!tab)
     dashboard();
   else if (tab == 1)
@@ -1550,8 +1966,10 @@ static void paint() {
     past();
   else if (tab == 5)
     orbit();
-  else
+  else if (tab == 6)
     stressPage();
+  else
+    scorePage();
   for (int j = 0; j < nh; j++)
     if (focus == hits[j].id) {
       auto r = hits[j];
@@ -1609,7 +2027,18 @@ static void action(int id) {
     return;
   if (id != 46)
     armed = false;
-  if (id == 46)
+  if (id == 50 && !busy && runs)
+    setReference(history[selected]);
+  else if (id == 51 && !busy)
+    importReference();
+  else if (id == 52 && !busy && runs) {
+    compareIndex = selected;
+    tab = 7;
+    details = false;
+    scoreNotice[0] = 0;
+  } else if (id == 53)
+    details = !details;
+  else if (id == 46)
     startLoad();
   else if (!busy && id >= 40 && id <= 43)
     mode = id - 40;
@@ -1626,7 +2055,7 @@ static void action(int id) {
       selected--;
     if (id == 21 && selected + 1 < runs)
       selected++;
-  } else if (id < 4 || (id >= 14 && id <= 16)) {
+  } else if (id < 4 || (id >= 14 && id <= 17)) {
     tab = id >= 14 ? id - 10 : id;
     if (tab == 6)
       poll();
@@ -1639,7 +2068,10 @@ static void action(int id) {
       extended = !extended;
     if (id == 6)
       chooseFolder();
-    if (id == 7 && (tab == 6 ? load.n > 0 : tab == 5 ? hasScene : completed > 0))
+    if (id == 7 && (tab == 7   ? canScore()
+                    : tab == 6 ? load.n > 0
+                    : tab == 5 ? hasScene
+                               : completed > 0))
       exportReport();
     if (id >= 10 && id < 14)
       enabled[id - 10] = !enabled[id - 10];
@@ -1653,6 +2085,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   case WM_CREATE:
     win = w;
     loadHistory();
+    initialReferences();
     sampleSystem();
     SetTimer(w, 1, 1000, NULL);
     return 0;
@@ -1748,6 +2181,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     else
       fmt(message, 128, L"Complete in %.1f seconds", now() - startTime);
     remember();
+    afterRun();
     if (closing)
       DestroyWindow(w);
     else
@@ -1798,7 +2232,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
   RECT r = {0, 0, px(W), px(H)};
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.3   /   PC Benchmark", style, CW_USEDEFAULT,
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 3.0   /   PC Benchmark", style, CW_USEDEFAULT,
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
   if (!w)
     return 1;
