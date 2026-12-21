@@ -1,0 +1,17 @@
+# Build products
+*.exe
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.zip
+*.o
+.zig-cache/
+zig-out/
+build/
+.vs/
+# Local benchmark results
+*.csv
+*.dat
+*.tmp
