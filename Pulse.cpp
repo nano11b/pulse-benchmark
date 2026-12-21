@@ -833,6 +833,199 @@ static void results() {
       L"Lower latency is better. Higher is better for other tests. Unavailable means the test "
       L"could not complete.");
 }
+struct Reading {
+  double cpu, ram, read, write;
+};
+static Reading readings[61];
+static int samples;
+static u64 ticks(FILETIME t) { return ((u64)t.dwHighDateTime << 32) | t.dwLowDateTime; }
+static void sampleSystem() {
+  static u64 lastIdle, lastTotal, rd, wr;
+  static double prev;
+  FILETIME i, k, u;
+  IO_COUNTERS io = {};
+  MEMORYSTATUSEX mem = {};
+  mem.dwLength = sizeof(mem);
+  if (!GetSystemTimes(&i, &k, &u) || !GlobalMemoryStatusEx(&mem) ||
+      !GetProcessIoCounters(GetCurrentProcess(), &io))
+    return;
+  double t = now();
+  u64 total = ticks(k) + ticks(u), idle = ticks(i);
+  if (prev && t > prev && total > lastTotal) {
+    if (samples == 61) {
+      memmove(readings, readings + 1, 60 * sizeof(Reading));
+      samples--;
+    }
+    readings[samples++] = {fmax(0., 100. - 100. * (idle - lastIdle) / (total - lastTotal)),
+                           100. * (1. - (double)mem.ullAvailPhys / mem.ullTotalPhys),
+                           (io.ReadTransferCount - rd) / 1e6 / (t - prev),
+                           (io.WriteTransferCount - wr) / 1e6 / (t - prev)};
+  }
+  prev = t;
+  lastTotal = total;
+  lastIdle = idle;
+  rd = io.ReadTransferCount;
+  wr = io.WriteTransferCount;
+}
+static void graph(int x, int y, const wchar_t *name, COLORREF c, double Reading::*value,
+                  bool percent) {
+  box(x, y, 462, 211, card, 12);
+  txt(x + 20, y + 16, 260, 17, white, name, 1);
+  if (!samples) {
+    txt(x + 20, y + 90, 405, 16, muted, L"Waiting for system counters…");
+    return;
+  }
+  double peak = 0, avg = 0;
+  for (int j = 0; j < samples; j++) {
+    double a = readings[j].*value;
+    peak = fmax(peak, a);
+    avg += a;
+  }
+  double top = percent ? 100 : fmax(1, peak * 1.05);
+  wchar_t v[90];
+  fmt(v, 90, L"%.1f %ls", readings[samples - 1].*value, percent ? L"%" : L"MB/s");
+  txt(x + 260, y + 13, 181, 20, c, v, 1, DT_RIGHT);
+  for (int j = 0; j < 5; j++)
+    box(x + 20, y + 54 + 27 * j, 422, 1, line);
+  int prev = 0;
+  for (int j = 0; j < samples; j++) {
+    int Y = y + 162 - (int)(108 * (readings[j].*value) / top), X = x + 440 - (samples - j - 1) * 7;
+    if (j)
+      stroke(X - 7, prev, X, Y, c, 2);
+    if (j == samples - 1)
+      box(X - 3, Y - 3, 6, 6, c, 3);
+    prev = Y;
+  }
+  fmt(v, 90, L"Average   %.1f      /      Peak   %.1f", avg / samples, peak);
+  txt(x + 20, y + 179, 426, 14, muted, v);
+}
+static void monitor() {
+  txt(32, 88, 600, 29, white, L"Live monitor", 1);
+  txt(33, 134, 926, 15, muted,
+      L"Last 60 seconds    /    CPU and memory are system-wide. I/O tracks this process, including "
+      L"cached transfers.");
+  graph(32, 180, L"CPU usage", lime, &Reading::cpu, true);
+  graph(506, 180, L"Physical memory", aqua, &Reading::ram, true);
+  graph(32, 407, L"Pulse reads", accents[2], &Reading::read, false);
+  graph(506, 407, L"Pulse writes", accents[3], &Reading::write, false);
+  txt(32, 641, 692, 17, busy ? lime : muted, message, 1);
+  button(4, 772, 631, 196, 44, busy ? L"Stop run" : L"Run benchmark", true);
+}
+struct Entry {
+  wchar_t date[60], processor[160], gpu[160], drive;
+  int passes;
+  double score[N];
+};
+static Entry history[20];
+static int runs, selected;
+static wchar_t histPath[MAX_PATH];
+static bool persisted;
+static void loadHistory() {
+  wchar_t dir[MAX_PATH] = {};
+  if (FAILED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL, 0, dir)) ||
+      wcslen(dir) > MAX_PATH - 35)
+    return;
+  wcscat(dir, L"\\PulseBench");
+  CreateDirectoryW(dir, NULL);
+  fmt(histPath, MAX_PATH, L"%ls\\runs21.dat", dir);
+  FILE *f = _wfopen(histPath, L"rb");
+  if (!f)
+    return;
+  Entry e;
+  while (runs < 20 && fread(&e, sizeof(e), 1, f) == 1) {
+    if (e.passes != 1 && e.passes != 3)
+      break;
+    e.date[59] = e.processor[159] = e.gpu[159] = 0;
+    for (double &v : e.score)
+      if (!isfinite(v) || v < 0 || v > 1e15)
+        v = 0;
+    history[runs++] = e;
+  }
+  fclose(f);
+  persisted = true;
+}
+static void remember() {
+  if (record.interrupted || !completed)
+    return;
+  memmove(history + 1, history, 19 * sizeof(Entry));
+  if (runs < 20)
+    runs++;
+  selected = 0;
+  Entry &e = history[0];
+  e = {};
+  copyText(e.date, record.date);
+  copyText(e.processor, sys.processor);
+  copyText(e.gpu, record.device);
+  e.drive = record.location[0];
+  e.passes = plan.passes;
+  for (int j = 0; j < N; j++)
+    e.score[j] = record.score(j);
+  persisted = false;
+  if (!histPath[0])
+    return;
+  wchar_t temp[MAX_PATH];
+  fmt(temp, MAX_PATH, L"%ls.tmp", histPath);
+  FILE *f = _wfopen(temp, L"wb");
+  if (!f)
+    return;
+  bool wrote = fwrite(history, sizeof(Entry), runs, f) == (size_t)runs;
+  if (!fclose(f) && wrote)
+    persisted = MoveFileExW(temp, histPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+static void past() {
+  txt(32, 90, 400, 27, white, L"Run history", 1);
+  if (!runs) {
+    txt(32, 151, 900, 17, muted,
+        L"Finish a run to save it here. Pulse keeps up to 20 runs locally.");
+    return;
+  }
+  wchar_t t[160];
+  fmt(t, 160, L"%d of %d   /   %ls", selected + 1, runs,
+      persisted ? L"Saved locally" : L"Session only");
+  txt(33, 131, 640, 15, muted, t);
+  button(selected ? 20 : -1, 693, 94, 128, 42, L"Newer");
+  button(selected + 1 < runs ? 21 : -1, 836, 94, 131, 42, L"Older");
+  Entry &a = history[selected];
+  Entry *b = selected + 1 < runs ? history + selected + 1 : NULL;
+  box(32, 170, 936, 440, card, 12);
+  txt(51, 187, 260, 14, muted, L"TEST   /   UNIT", 1);
+  for (int k = 0; k < (b ? 2 : 1); k++) {
+    Entry &e = history[selected + k];
+    fmt(t, 160, L"%ls   •   %ls", e.date, e.passes == 1 ? L"Quick" : L"Extended");
+    txt(311 + 239 * k, 186, 228, 14, k ? muted : white, t, 1, DT_RIGHT);
+  }
+  txt(803, 187, 140, 14, muted, L"CHANGE", 1, DT_RIGHT);
+  for (int j = 0; j < N; j++) {
+    int y = 225 + j * 31, g = groupOf(j);
+    if (j == beginAt[g])
+      box(51, y - 8, 891, 1, line);
+    fmt(t, 160, L"%ls   /   %ls", jobs[j], units[j]);
+    txt(51, y, 292, 15, accents[g], t);
+    for (int k = 0; k < (b ? 2 : 1); k++) {
+      double v = history[selected + k].score[j];
+      if (v)
+        fmt(t, 160, L"%.2f", v);
+      else
+        copyText(t, L"—");
+      txt(350 + k * 239, y, 189, 15, k ? muted : white, t, 1, DT_RIGHT);
+    }
+    if (b && a.passes == b->passes && a.score[j] && b->score[j] &&
+        !wcscmp(a.processor, b->processor) && (g != 3 || a.drive == b->drive) &&
+        (g != 1 || !wcscmp(a.gpu, b->gpu))) {
+      double d = 100 * (a.score[j] / b->score[j] - 1);
+      fmt(t, 160, L"%+.1f%%", d);
+      txt(800, y, 143, 15,
+          fabs(d) < .05              ? muted
+          : (j == 7 ? d < 0 : d > 0) ? lime
+                                     : accents[3],
+          t, 1, DT_RIGHT);
+    }
+  }
+  txt(32, 632, 930, 14, muted,
+      L"Each run is compared with the one before it. Green indicates improvement. Different "
+      L"profiles are not compared.");
+}
+
 static void paint() {
   PAINTSTRUCT ps;
   HDC screen = BeginPaint(win, &ps);
@@ -846,14 +1039,14 @@ static void paint() {
   for (int j = 0; j < 6; j++)
     stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
   txt(85, 15, 85, 27, white, L"Pulse", 1);
-  txt(166, 24, 70, 13, lime, L"2.0", 1);
-  const wchar_t *nav[] = {L"Overview", L"System", L"Results"};
-  for (int i = 0; i < 3; i++) {
-    int x = 309 + 129 * i;
-    area(i, x, 8, 124, 50);
-    txt(x, 23, 124, 16, i == tab ? lime : hover == i ? white : muted, nav[i], 1, DT_CENTER);
+  txt(166, 24, 70, 13, lime, L"2.1", 1);
+  const wchar_t *nav[] = {L"Overview", L"System", L"Results", L"Monitor", L"History"};
+  for (int i = 0; i < 5; i++) {
+    int x = 222 + 115 * i;
+    area(i == 4 ? 14 : i, x, 8, 112, 50);
+    txt(x, 23, 112, 16, i == tab ? lime : hover == i ? white : muted, nav[i], 1, DT_CENTER);
     if (tab == i)
-      box(x + 14, 63, 96, 3, lime);
+      box(x + 12, 63, 88, 3, lime);
   }
   box(0, 66, W, 1, line);
   button(completed && !busy ? 7 : -1, 820, 13, 148, 40, L"Export CSV");
@@ -861,8 +1054,12 @@ static void paint() {
     dashboard();
   else if (tab == 1)
     hardware();
-  else
+  else if (tab == 2)
     results();
+  else if (tab == 3)
+    monitor();
+  else
+    past();
   for (int j = 0; j < nh; j++)
     if (focus == hits[j].id) {
       auto r = hits[j];
@@ -918,8 +1115,13 @@ static void run() {
 static void action(int id) {
   if (id < 0)
     return;
-  if (id < 3) {
-    tab = id;
+  if (id == 20 || id == 21) {
+    if (id == 20 && selected)
+      selected--;
+    if (id == 21 && selected + 1 < runs)
+      selected++;
+  } else if (id < 4 || id == 14) {
+    tab = id == 14 ? 4 : id;
     if (tab == 1)
       checkVolume();
   } else if (id == 4)
@@ -942,6 +1144,14 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
   switch (m) {
   case WM_CREATE:
     win = w;
+    loadHistory();
+    sampleSystem();
+    SetTimer(w, 1, 1000, NULL);
+    return 0;
+  case WM_TIMER:
+    sampleSystem();
+    if (tab == 3)
+      refresh();
     return 0;
   case WM_PAINT:
     paint();
@@ -1002,6 +1212,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
       fmt(message, 128, L"Finished  /  %d unavailable", missing);
     else
       fmt(message, 128, L"Complete in %.1f seconds", now() - startTime);
+    remember();
     if (closing)
       DestroyWindow(w);
     else
@@ -1043,7 +1254,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
   RECT r = {0, 0, px(W), px(H)};
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.0   /   PC Benchmark", style, CW_USEDEFAULT,
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 2.1   /   PC Benchmark", style, CW_USEDEFAULT,
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
   if (!w)
     return 1;

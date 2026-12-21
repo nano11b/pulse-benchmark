@@ -1,4 +1,4 @@
-Pulse 2.0  |  Windows 10/11 x64
+Pulse 2.1  |  Windows 10/11 x64
 
 Open the portable executable. It is unsigned. No browser, installation, extra
 runtime or administrator access is required. To build, install Zig 0.13.0 on
@@ -30,3 +30,11 @@ Hardware caches, sync overhead and filesystem behavior affect measurements.
 Unavailable can indicate driver, allocation, space or filesystem constraints.
 An interrupted run can have fewer samples. Results are for comparison and
 cannot diagnose hardware failure. CPU and GPU names come from the OS.
+
+Monitor samples system CPU and RAM plus process I/O roughly once per second.
+These are Windows counters, not temperature or power sensors. Graphs keep
+one minute in memory. Process I/O includes cached data and non-disk devices.
+History compares each completed run with its immediate predecessor. It stores
+up to 20 records (timestamp, profile, CPU, GPU, drive letter, medians) in
+%LOCALAPPDATA%\PulseBench\runs21.dat. To reset, close Pulse and delete this
+file. Compare under the same conditions. Missing scores appear as dashes.
