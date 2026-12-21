@@ -15,3 +15,13 @@ build/
 *.csv
 *.dat
 *.tmp
+*.so
+*.deb
+__pycache__/
+node_modules/
+.wrangler/
+.dev.vars
+.env
+cloud/public/v1/
+*.seed
+pulse-cloud

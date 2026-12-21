@@ -30,12 +30,6 @@ static double now() {
 }
 static volatile LONG cancel;
 static bool stopped() { return InterlockedCompareExchange(&cancel, 0, 0) != 0; }
-static u32 random32(u32 &x) {
-  x ^= x << 13;
-  x ^= x >> 17;
-  x ^= x << 5;
-  return x;
-}
 static void fmt(wchar_t *out, int size, const wchar_t *format, ...) {
   va_list va;
   va_start(va, format);
@@ -143,7 +137,16 @@ struct Plan {
   double seconds;
 };
 static Plan plan;
-static volatile unsigned sink;
+struct Pages {
+  BYTE *ptr;
+  explicit Pages(size_t size)
+      : ptr((BYTE *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {}
+  ~Pages() {
+    if (ptr)
+      VirtualFree(ptr, 0, MEM_RELEASE);
+  }
+};
+#include "Kernels.h"
 struct Worker {
   HANDLE start;
   double *deadline;
@@ -157,26 +160,7 @@ static unsigned __stdcall runThread(void *param) {
   WaitForSingleObject(w.start, INFINITE);
   unsigned input = 2148437;
   do {
-    if (w.integer) {
-      for (int j = 0; j < 131072; j++)
-        random32(input);
-      w.count += 131072;
-    } else {
-      u64 batch = 0;
-      double shift = (random32(input) & 15) * .00001;
-      for (int i = 0; i < 16384; i++) {
-        double u = (i % 128) / 43. - 2 + shift, v = (i >> 7) / 64. - 1, x = 0, y = 0;
-        int n = 0;
-        while (n < 100 && x * x + y * y < 4) {
-          double tmp = x * x - y * y + u;
-          y = 2 * x * y + v;
-          x = tmp;
-          n++;
-        }
-        batch += n;
-      }
-      w.count += batch;
-    }
+    w.count += cpuBatch(w.integer, input);
     w.finish = now();
   } while (w.finish < *w.deadline && !stopped());
   w.checksum = input;
@@ -212,65 +196,6 @@ static double cpu(int task, double duration) {
   }
   CloseHandle(gate);
   return n == created && finish > start ? total / 1e6 / (finish - start) : 0;
-}
-struct Pages {
-  BYTE *ptr;
-  explicit Pages(size_t size)
-      : ptr((BYTE *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {}
-  ~Pages() {
-    if (ptr)
-      VirtualFree(ptr, 0, MEM_RELEASE);
-  }
-};
-static double memory(int task, double duration) {
-  const int bytes = 64 * MiB;
-  Pages pages(2 * bytes);
-  if (!pages.ptr)
-    return 0;
-  BYTE *a = pages.ptr, *b = a + bytes;
-  memset(a, 42, bytes);
-  memset(b, 21, bytes);
-  u32 index = 0;
-  if (task == 7) {
-    // Insert each cache line after a random predecessor to form one cycle.
-    u32 seed = 4637, *chain = (u32 *)a;
-    chain[0] = 0;
-    for (u32 i = 1; i < bytes / 64; i++) {
-      u32 p = (random32(seed) % i) * 16;
-      chain[16 * i] = chain[p];
-      chain[p] = 16 * i;
-    }
-  }
-  void *(*volatile cp)(void *, const void *, size_t) = memcpy;
-  void *(*volatile fill)(void *, int, size_t) = memset;
-  auto batch = [&](unsigned n) {
-    if (task == 4) {
-      const volatile __m128i *src = (const volatile __m128i *)((n % 2) ? a : b);
-      __m128i x = _mm_setzero_si128(), y = x;
-      for (int j = 0; j < bytes / 16; j += 2) {
-        x = _mm_add_epi64(x, src[j]);
-        y = _mm_add_epi64(y, src[j + 1]);
-      }
-      sink = _mm_cvtsi128_si32(_mm_add_epi64(x, y));
-    } else if (task == 5)
-      fill(n % 2 ? a : b, n, bytes);
-    else if (task == 6)
-      cp(n % 2 ? a : b, n % 2 ? b : a, bytes);
-    else {
-      u32 *chain = (u32 *)a;
-      for (int j = 0; j < 65536; j++)
-        index = chain[index];
-      sink = index;
-    }
-  };
-  batch(0);
-  unsigned n = 0;
-  double start = now(), dt;
-  do {
-    batch(++n);
-    dt = now() - start;
-  } while (dt < duration && !stopped());
-  return task == 7 ? dt * 1e9 / (n * 65536.) : n * (double)bytes / 1e9 / dt;
 }
 extern "C" void readTemperatures(int *, int *);
 static constexpr UINT TEMPS = WM_APP + 6, STRESS_DONE = WM_APP + 7;
@@ -596,6 +521,13 @@ struct Record {
   Plan config;
   wchar_t date[60], location[MAX_PATH], device[160];
   bool interrupted;
+  double spread(int job) const {
+    const auto &v = sample[job];
+    const double middle = score(job);
+    if (count[job] != 3 || middle <= 0)
+      return -1;
+    return 100 * (fmax(v[0], fmax(v[1], v[2])) - fmin(v[0], fmin(v[1], v[2]))) / middle;
+  }
   double score(int job) const {
     int n = count[job];
     if (!n || sample[job][0] <= 0)
@@ -1106,40 +1038,48 @@ static void results() {
   wchar_t text[180];
   fmt(text, 180, L"%ls    /    %ls    /    %ls", record.date,
       record.config.passes == 3 ? L"Extended" : L"Quick",
-      record.interrupted ? L"Stopped"
-      : busy             ? L"In progress"
-                         : L"Finished");
+      record.interrupted               ? L"Stopped"
+      : busy && !rendering && !testing ? L"In progress"
+                                       : L"Finished");
   txt(33, 128, 910, 15, muted, text);
   box(32, 168, 936, 469, card, 12);
-  const wchar_t *names[] = {L"COMPONENT", L"TEST",   L"UNIT",  L"PASS 1",
-                            L"PASS 2",    L"PASS 3", L"MEDIAN"};
-  int x[] = {52, 188, 377, 474, 587, 700, 824};
-  for (int i = 0; i < 7; i++)
-    txt(x[i], 182, i < 3 ? 130 : 114, 13, i == 6 ? lime : muted, names[i], 1,
+  const wchar_t *names[] = {L"COMPONENT", L"TEST",   L"UNIT",   L"PASS 1",
+                            L"PASS 2",    L"PASS 3", L"MEDIAN", L"SPREAD"};
+  int x[] = {49, 164, 323, 411, 517, 623, 729, 835};
+  for (int i = 0; i < 8; i++)
+    txt(x[i], 182, i < 3 ? 115 : 105, 13, i == 6 ? lime : muted, names[i], 1,
         i < 3 ? DT_LEFT : DT_RIGHT);
   for (int i = 0; i < N; i++) {
     int g = groupOf(i), y = 219 + 35 * i;
     if (i == beginAt[g]) {
-      box(52, y - 9, 888, 1, line);
-      txt(52, y, 130, 15, accents[g], groups[g], 1);
+      box(50, y - 9, 892, 1, line);
+      txt(x[0], y, 110, 15, accents[g], groups[g], 1);
     }
-    txt(188, y, 183, 15, white, jobs[i]);
-    txt(377, y, 100, 14, muted, units[i]);
+    txt(x[1], y, 155, 15, white, jobs[i]);
+    txt(x[2], y, 95, 14, muted, units[i]);
     for (int j = 0; j < 3; j++) {
       if (j < record.count[i] && record.sample[i][j] > 0)
         fmt(text, 180, L"%.2f", record.sample[i][j]);
       else
         copyText(text, L"—");
-      txt(x[3 + j], y, 114, 15, muted, text, 0, DT_RIGHT);
+      txt(x[j + 3], y, 105, 15, muted, text, 0, DT_RIGHT);
     }
     resultText(record, i, text, false);
     if (!record.config.enabled[g])
       copyText(text, L"Skipped");
-    txt(824, y, 114, 15, white, text, 1, DT_RIGHT);
+    txt(x[6], y, 105, 15, white, text, 1, DT_RIGHT);
+    double variation = record.spread(i);
+    if (variation >= 0)
+      fmt(text, 180, L"%.1f%%", variation);
+    else
+      copyText(text, L"—");
+    txt(x[7], y, 105, 15, variation > 10 ? accents[3] : muted, text, 0, DT_RIGHT);
   }
   txt(32, 652, 930, 14, muted,
-      L"Lower latency is better. Higher is better for other tests. Unavailable means the test "
-      L"could not complete.");
+      record.config.passes == 3
+          ? L"Spread = range / median. Over 10% is highlighted. Try another run with fewer "
+            L"background tasks."
+          : L"Lower latency is better. Choose Extended to see how much three measurements vary.");
 }
 struct Reading {
   double cpu, ram, read, write;
@@ -1934,7 +1874,7 @@ static void paint() {
   for (int j = 0; j < 6; j++)
     stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
   txt(85, 15, 85, 27, white, L"Pulse", 1);
-  txt(166, 24, 70, 13, lime, L"3.0", 1);
+  txt(166, 24, 70, 13, lime, L"3.1", 1);
   const wchar_t *nav[] = {L"Overview", L"System",  L"Results", L"Monitor",
                           L"History",  L"3D test", L"Stress",  L"Scores"};
   for (int i = 0; i < 8; i++) {
@@ -2232,7 +2172,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
   RECT r = {0, 0, px(W), px(H)};
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 3.0   /   PC Benchmark", style, CW_USEDEFAULT,
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 3.1   /   PC Benchmark", style, CW_USEDEFAULT,
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
   if (!w)
     return 1;

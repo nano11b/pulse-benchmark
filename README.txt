@@ -1,4 +1,4 @@
-Pulse 3.0  |  Windows 10/11 x64
+Pulse 3.1  |  Windows 10/11 x64
 
 Open the portable executable. It is unsigned. No browser, installation, extra
 runtime or administrator access is required. To build, install Zig 0.13.0 on
@@ -116,3 +116,10 @@ as reference from History. Stopped runs do not replace the scored run.
 Quick and Extended reference metadata and medians are stored locally in
 %LOCALAPPDATA%\PulseBench\ref3-q.dat and ref3-e.dat. Local history remains
 compatible with 2.1 and later. No imported files are uploaded.
+
+Version 3.1
+Results now reports spread for completed Extended tests. The range divided
+by the median highlights runs with more than 10% variation. This is a cue
+to repeat the run after closing background tasks, not a failure threshold.
+The optional pulse-cloud helper and Pulse-online.cmd launcher are documented
+in cloud/README.md. Opening Pulse-3.1.exe directly remains fully offline.

@@ -1,0 +1,30 @@
+window, .bg, viewport {background:#0d1116;color:#edf3f6;}
+label {color:#ecf1f6;font: 14px "DejaVu Sans";}
+#brand {font-weight:800;font-size:24px;}
+#title {font-weight:700;font-size:27px;}
+#sub {font-weight:700;font-size:17px;}
+#dim {font-size:13px;color:#a8b6c6;}
+#warning {color:#ffc488;font-size:13px;}
+#accent {color:#c0f873;font-weight:700;font-size:14px;}
+#value {font-weight:700;font-size:20px;}
+#small {font: 12px "DejaVu Sans";color:#a8b6c6;}
+#band {background:linear-gradient(115deg,#192d23,#142124);border:1px solid #294334;border-radius:14px;padding:18px;}
+#panel {background:#171d25;border:1px solid #29323e;border-radius:12px;padding:14px;}
+#table {background:#171d25;border:1px solid #29323e;border-radius:12px;padding:14px;}
+button,combobox button {background:#26313d;border:1px solid #36414d;border-radius:8px;padding:8px 14px;box-shadow:none;text-shadow:none;color:#edf3f6;}
+button label {font-size:13px;font-weight:600;}
+button:hover {background:#374552;}
+button:disabled {opacity:.55;}
+button#run {background:#bcf86e;border-color:#bcf86e;padding:11px 19px;}
+button#run label {color:#132019;font-size:14px;}
+button#run:hover {background:#d0ff95;}
+button#nav {background:transparent;border-color:transparent;padding:9px 12px;}
+button#nav label {color:#adbac9;}
+button#nav:hover,button#nav:checked {background:#23342b;}
+button#nav:checked label {color:#c0f873;}
+button#on {background:#29442e;border:0;padding:5px 12px;}
+button#on label {color:#bcf86e;}
+button#off {padding:5px 12px;}
+progressbar trough {min-height:5px;background:#334149;border:0;}
+progressbar progress {min-height:5px;background:#bcf86e;border:0;}
+separator {background:#303946;min-height:1px;}

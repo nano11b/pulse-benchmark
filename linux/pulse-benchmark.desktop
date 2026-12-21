@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pulse Benchmark
+Comment=Test CPU, graphics, memory and storage performance
+Exec=pulse-benchmark
+Icon=pulse-benchmark
+Categories=System;Utility;
+Terminal=false
