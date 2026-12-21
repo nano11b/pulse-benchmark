@@ -6,7 +6,7 @@ A portable, offline Windows 10 and 11 x64 benchmark written in C++ with Win32, D
 
 ## Get started
 
-1. Build from source or download the executable from [Releases](../../releases) when available. The builds are unsigned.
+1. Open the [latest release](https://github.com/nano11b/pulse-benchmark/releases/latest) and follow the Windows download link in the release notes, or build from source. The builds are unsigned.
 2. Open **Pulse-3.0.exe**. Close background workloads, check the selected storage folder and keep your power settings consistent.
 3. Run **Quick** for a single sample or **Extended** for the median of three samples.
 4. Open **Results** to inspect and export the measurements. Use **Scores** to compare against a reference.
