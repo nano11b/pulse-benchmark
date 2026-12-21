@@ -3,8 +3,10 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,7 +55,7 @@ func TestUpdate(t *testing.T) {
 	src := filepath.Join(dir, "fixture")
 	os.WriteFile(seed, priv.Seed(), 0600)
 	os.WriteFile(src, []byte("fixture"), 0600)
-	if err := sign(seed, host, "3.1.1", src, dir); err != nil {
+	if err := sign(seed, host, "3.2.1", src, dir); err != nil {
 		t.Fatal(err)
 	}
 	fs := http.FileServer(http.Dir(dir))
@@ -76,7 +78,68 @@ func TestUpdate(t *testing.T) {
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, "v1", "updates", host, "manifest.json"))
 	var r Release
-	if json.Unmarshal(data, &r) != nil || r.Version != "3.1.1" {
+	if json.Unmarshal(data, &r) != nil || r.Version != "3.2.1" {
 		t.Fatal("release metadata")
+	}
+}
+
+func TestHealth(t *testing.T) {
+	raw := []byte(`{"model_name":"SSD","serial_number":"private","smart_status":{"passed":true},"nvme_smart_health_information_log":{"media_errors":0,"percentage_used":7,"critical_warning":0},"temperature":{"current":38},"power_on_time":{"hours":310}}`)
+	summary := describe("/dev/nvme0", raw, 0)
+	for _, s := range []string{"Passed", "38 C", "310 h", "7%", "Media errors 0"} {
+		if !strings.Contains(summary, s) {
+			t.Fatal(summary)
+		}
+	}
+	if strings.Contains(summary, "private") || !strings.Contains(describe("SSD", raw, 8), "FAILED") || !strings.Contains(describe("SSD", raw, 2), "unavailable") {
+		t.Fatal(summary)
+	}
+	ata := describe("SATA", []byte(`{"ata_smart_attributes":{"table":[{"id":197,"raw":{"value":3}}]}}`), 0)
+	if !strings.Contains(ata, "Pending 3") || !strings.Contains(ata, "Unknown") {
+		t.Fatal(ata)
+	}
+}
+func TestPDF(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "sample.csv"), filepath.Join(dir, "sample.pdf")
+	csv := "Date,Group,Test,Unit,Median,Pass 1,Pass 2,Pass 3,Status,Workers,Profile,CPU,GPU,Volume\n2026-10-15T08:05:05,Processor,Single thread,M iter/s,5,5,,,OK,4,Quick,CPU (Test),GPU,PRIVATE_VOLUME\n"
+	if err := os.WriteFile(src, []byte(csv), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := pdf(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	buf, err := os.ReadFile(dst)
+	if err != nil || !strings.HasPrefix(string(buf), "%PDF-") || !strings.Contains(string(buf), `CPU \(Test\)`) || strings.Contains(string(buf), "PRIVATE_VOLUME") {
+		t.Fatal("bad PDF")
+	}
+	if pdf(src, src) == nil {
+		t.Fatal("overwriting source")
+	}
+}
+
+func TestNativeHistories(t *testing.T) {
+	b := make([]byte, 864)
+	for i, ch := range "2026-03-12   08:05:05" {
+		b[2*i] = byte(ch)
+	}
+	copy(b[120:], "PRIVATE_CPU")
+	binary.LittleEndian.PutUint32(b[764:], 3)
+	binary.LittleEndian.PutUint64(b[768:], math.Float64bits(7))
+	win, err := windowsHistory(b)
+	if err != nil || len(win) != 1 {
+		t.Fatal(err)
+	}
+	linux, err := linuxHistory([]byte(`{"runs":[{"date":"2026-03-12T08:05:05","profile":"Extended","system":{"cpu":"PRIVATE_CPU"},"samples":[[6,8,7],[null,1,2]]}]}`))
+	if err != nil || len(linux) != 1 {
+		t.Fatal(err)
+	}
+	one, _ := json.Marshal(win)
+	two, _ := json.Marshal(linux)
+	if string(one) != string(two) || strings.Contains(string(one), "PRIVATE") || *win[0].Values[0] != 7 || win[0].Values[1] != nil {
+		t.Fatalf("%s %s", one, two)
+	}
+	if _, err := windowsHistory(b[:860]); err == nil {
+		t.Fatal("truncated record accepted")
 	}
 }

@@ -86,13 +86,35 @@ extern "C" double measure(int task, int workers, double seconds) {
 
 // A pbuffer permits headless tests without a window server. Mesa can also
 // expose software renderers, so return the actual renderer to the caller.
+// The GUI only changes this selection while the engine is idle.
+static EGLDeviceEXT devices[32];
+static int selectedDevice = -1;
+extern "C" int device_count() {
+  EGLint n = 0;
+  if ((!epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_device_enumeration") &&
+       !epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_device_base")) ||
+      !epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_EXT_platform_device") ||
+      !eglQueryDevicesEXT(32, devices, &n))
+    return 0;
+  return n;
+}
+extern "C" int select_device(int i) {
+  if (i < -1 || (i >= 0 && i >= device_count()))
+    return 0;
+  selectedDevice = i;
+  return 1;
+}
 struct Context {
   EGLDisplay display = EGL_NO_DISPLAY;
   EGLContext ctx = EGL_NO_CONTEXT;
   EGLSurface surface = EGL_NO_SURFACE;
   bool init(int w, int h) {
-    if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY") &&
-        epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_MESA_platform_surfaceless"))
+    if (selectedDevice >= 0) {
+      display = eglGetPlatformDisplayEXT(EGL_PLATFORM_DEVICE_EXT, devices[selectedDevice], nullptr);
+      if (display == EGL_NO_DISPLAY)
+        return false;
+    } else if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY") &&
+               epoxy_has_egl_extension(EGL_NO_DISPLAY, "EGL_MESA_platform_surfaceless"))
       display =
           eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
     if (display == EGL_NO_DISPLAY)

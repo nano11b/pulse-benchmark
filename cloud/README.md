@@ -1,6 +1,6 @@
 # Optional Pulse Cloud
 
-Local-first setup for a single owner. The included Worker uses Cloudflare
+Local-first setup for an owner and optional invited members. The included Worker uses Cloudflare
 Static Assets for downloads and D1 for private results. No service URL, real
 database ID, credentials or signing keys are bundled. No telemetry is sent
 by default. This is a local development configuration, not a live service.
@@ -10,6 +10,7 @@ by default. This is a local development configuration, not a live service.
 Use Go 1.23+ in `cloud/client`. The helper has no external Go dependencies.
 
 ```sh
+mkdir -p ../../build
 go test ./...
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../build/pulse-cloud .
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../build/pulse-cloud.exe .
@@ -32,7 +33,7 @@ Run client commands from a second shell. The helper accepts HTTPS origins
 or HTTP on localhost, 127.0.0.1 and ::1. It rejects redirects. Do not send
 credentials over a non-local plain HTTP connection.
 
-## Private results
+## Original owner uploads
 
 Set `PULSE_URL` and a random `PULSE_RESULTS_TOKEN` with at least 32 characters
 only on your own devices. Keep the token out of source, executables, distributed
@@ -57,7 +58,78 @@ of medians, with null for missing values. The order follows the Results table.
 Server time and an ID are added. There are no file paths, CPU/GPU names or
 raw samples in the payload. A deployed provider would also see network
 metadata. Data remains in D1 until deleted. List returns the latest 100.
-Public scoreboards and multi-user logins are outside this service's scope.
+This original upload route is owner-only and separate from synchronized history.
+
+## Private history and member comparisons
+
+Use a fresh, random token for each member. The owner credential also works
+for this API. To create a test guest in a new local setup, append this line
+once from Bash in `cloud/` and restart Wrangler. Keep .dev.vars private.
+
+```sh
+printf 'PULSE_MEMBERS=\x27{"guest":"%s"}\x27\n' "$(openssl rand -hex 32)" >> .dev.vars
+```
+
+The Worker accepts `PULSE_MEMBERS` as a secret JSON object mapping stable
+account names to distinct random tokens of at least 32 characters. Use unique
+names of 1–40 ASCII letters, digits, underscores or hyphens. The name
+`owner` is reserved. Never reassign a name to another person. Give each
+client only their own token as `PULSE_RESULTS_TOKEN` and the service origin
+as `PULSE_URL`. The Worker operator has database access. This setup is for a
+small trusted group and does not provide public registration.
+
+After setting those variables, start Pulse and choose **History → Sync history**.
+It reads up to 20 saved desktop runs. The helper sends medians, profile,
+platform, helper version and local run timestamp without timezone. Names,
+paths, worker counts, drive health and raw samples stay local. Repeating a
+sync deduplicates identical summaries. All private summaries download to
+`pulse-history.json` in the desktop history directory, separate from local
+scoring. Sync does not reconstruct missing samples or replace references.
+
+The following examples assume `pulse-cloud` is on PATH. On Windows use
+`.\pulse-cloud.exe` in PowerShell from the extracted folder. Replace RUN_ID
+with the 64-character ID shown by `history`.
+
+```sh
+pulse-cloud sync
+pulse-cloud history
+pulse-cloud history RUN_ID
+pulse-cloud share RUN_ID 1 "Example CPU"
+pulse-cloud board 1 Quick
+pulse-cloud hide RUN_ID
+pulse-cloud forget RUN_ID
+```
+
+- `sync DIRECTORY` uses only the regular CSV files in that directory and
+  replaces its `pulse-history.json`. Choose a dedicated folder of completed
+  suite CSVs from the same platform. An empty folder only downloads. Both
+  sync modes label summaries with the syncing helper's platform and version.
+- `share` explicitly exposes one selected median, the model label you type,
+  test, platform, version and profile to other members. Use a generic model
+  name with no personal information. Re-sharing replaces your prior entry
+  for that test, platform, version and profile. Boards show the top 100
+  self-reported results for the client's platform and version. They are
+  unverified and cannot be used to infer population percentiles.
+- Tests 1–12 follow Results order. They are single thread, multi-thread,
+  integer mix, shader compute, RAM read, write, copy, latency, sequential
+  read, sequential write, 4 KiB read and 4 KiB write. Lower latency ranks
+  higher. Choose Quick or Extended with matching capitalization.
+- `hide` removes all shares for the run. `forget` deletes the remote private
+  summary and its shares. Local copies remain. Syncing the original run
+  again recreates its private record. It never reshares it automatically.
+
+### Local verification
+
+Use an empty local development database with the test guest above. Build
+the helper first. With Wrangler running on loopback, in `cloud/` run
+
+```sh
+sh local-test.sh
+(set -a; . ./.dev.vars; set +a; python3 community-test.py)
+```
+
+The tests exercise both APIs using synthetic values. Set PORT if using a port
+other than 8787.
 
 ## Signed update feed
 
@@ -68,8 +140,8 @@ seed for later updates.
 
 ```sh
 ../build/pulse-cloud keygen ~/pulse-release.seed
-../build/pulse-cloud sign ~/pulse-release.seed linux-amd64 3.1.0 ../build/pulse-benchmark_3.1.0-1_amd64.deb public
-../build/pulse-cloud sign ~/pulse-release.seed windows-amd64 3.1.0 ../Pulse-3.1.exe public
+../build/pulse-cloud sign ~/pulse-release.seed linux-amd64 3.2.0 ../build/pulse-benchmark_3.2.0-1_amd64.deb public
+../build/pulse-cloud sign ~/pulse-release.seed windows-amd64 3.2.0 ../Pulse-3.2.exe public
 ```
 
 The command writes a platform-specific manifest and artifact under
@@ -95,7 +167,8 @@ Windows Authenticode or a Debian archive signature.
 - Set `PULSE_AUTO_UPDATE=1` to check and download automatically on Debian GUI
   startup or when using the Windows Pulse-online.cmd launcher. The launcher prompts before starting a verified update. Direct Windows
   executable launches and headless benchmark runs stay offline. The current
-  executable is preserved for rollback.
+  executable is preserved for rollback. The Windows feed carries the app
+  executable only. Use the full ZIP for the matching helper and launcher.
 
 ## Future hosting
 

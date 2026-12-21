@@ -1,4 +1,4 @@
-Pulse 3.1  |  Windows 10/11 x64
+Pulse 3.2  |  Windows 10/11 x64
 
 Open the portable executable. It is unsigned. No browser, installation, extra
 runtime or administrator access is required. To build, install Zig 0.13.0 on
@@ -15,7 +15,7 @@ CPU measures double-precision Mandelbrot iterations using one worker or up to
 64 logical processors. Integer mix counts dependent xorshift32 updates on
 the same multi-worker configuration. CPU and memory use warm-up batches.
 GPU measures 64-round float4 shader throughput, including synchronization,
-using the first non-software DXGI adapter and Direct3D 11 feature level 11.
+using the selected hardware DXGI adapter and Direct3D 11 feature level 11.
 Memory uses 64 MiB blocks, single-threaded. Copy counts bytes once. Latency
 uses a randomized chain of dependent loads, one per cache line. Caches matter.
 Lower latency is better. All other metrics favor higher results.
@@ -117,9 +117,26 @@ Quick and Extended reference metadata and medians are stored locally in
 %LOCALAPPDATA%\PulseBench\ref3-q.dat and ref3-e.dat. Local history remains
 compatible with 2.1 and later. No imported files are uploaded.
 
-Version 3.1
-Results now reports spread for completed Extended tests. The range divided
-by the median highlights runs with more than 10% variation. This is a cue
-to repeat the run after closing background tasks, not a failure threshold.
-The optional pulse-cloud helper and Pulse-online.cmd launcher are documented
-in cloud/README.md. Opening Pulse-3.1.exe directly remains fully offline.
+Version 3.2
+
+Extract the whole ZIP. Keep pulse-cloud.exe beside Pulse-3.2.exe. The helper
+also provides offline tools. Pulse starts offline by default.
+
+System > Switch GPU cycles through available hardware adapters for the next
+suite, Orbit or GPU stress run. Temperature readings can cover other GPUs.
+System > SMART health uses smartmontools 7+ if installed. The read-only scan
+shows available temperatures, wear and error information. Restricted devices
+may be unavailable. A passing SMART status cannot guarantee a healthy drive.
+
+Results > Save PDF creates a local one-page report with the machine names,
+time, pass readings and medians. Review it before sharing. Orange medians
+indicate a drop of 10% or more in throughput or a rise of 10% or more in
+latency versus the median of three to five recent comparable local runs.
+Repeat the test to rule out background activity. Spread reflects variation
+within a single Extended run.
+
+History > Sync history requires a configured service and confirmation. It
+sends private summaries and saves a separate pulse-history.json beside local
+history. To share a single measurement with members or view a leaderboard,
+use pulse-cloud.exe from a terminal. See cloud/README.md for commands and the
+optional Pulse-online.cmd update launcher. No service is configured by default.

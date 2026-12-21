@@ -13,7 +13,7 @@ clean:
 	rm -f linux/libpulsebench.so
 	rm -rf build/deb
 
-build/pulse-cloud: cloud/client/main.go cloud/client/go.mod
+build/pulse-cloud: $(wildcard cloud/client/*.go) cloud/client/go.mod
 	mkdir -p build
 	cd cloud/client && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../build/pulse-cloud .
 deb: build/pulse-cloud

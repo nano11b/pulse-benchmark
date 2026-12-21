@@ -72,7 +72,7 @@ def error_text(exc):
 
 class App:
     def __init__(self):
-        self.win = Gtk.Window(title="Pulse 3.1   /   Debian")
+        self.win = Gtk.Window(title="Pulse 3.2   /   Debian")
         self.win.set_default_size(1056, 780)
         self.win.set_icon_from_file(str(s.ROOT / "icon.svg"))
         self.win.connect("delete-event", self.closing)
@@ -146,7 +146,7 @@ class App:
             ),
             True,
         )
-        version = put(foot, label("DEBIAN   •   3.1", "accent", 1))
+        version = put(foot, label("DEBIAN   •   3.2", "accent", 1))
         version.set_size_request(150, -1)
         self.update_history()
         self.win.show_all()
@@ -418,6 +418,7 @@ class App:
         )
         self.result_error = put(page, label("", "warning"))
         row = put(page, box())
+        self.inputs.append(put(row, button("Save PDF…", lambda: self.export(True))))
         self.ref_btn = put(row, button("Use as reference", self.pin))
         self.inputs.append(self.ref_btn)
         self.inputs.append(put(row, button("Import reference…", self.import_reference)))
@@ -427,7 +428,7 @@ class App:
         self.inputs.append(self.upload)
         put(
             row,
-            label("Cloud uploads require your configured private service.", "dim"),
+            label("Private service required for upload.", "dim"),
             True,
         )
 
@@ -453,6 +454,13 @@ class App:
                 v = samples[j] if j < len(samples) else None
                 self.cells[i][2 + j].set_text(f"{v:.2f}" if v else "—")
             self.cells[i][5].set_text(f"{mid:.2f}" if mid else "—")
+            loss = r.get("regressions", {}).get(str(i))
+            self.cells[i][5].set_name("warning" if loss else "accent")
+            self.cells[i][5].set_tooltip_text(
+                f"{loss}% {'higher' if i==7 else 'lower'} than recent comparable runs"
+                if loss
+                else None
+            )
             self.cells[i][6].set_text(f"{spread:.1f}%" if spread is not None else "—")
             self.cells[i][6].set_name("warning" if (spread or 0) > 10 else "dim")
             pts = (
@@ -462,14 +470,28 @@ class App:
             )
             self.cells[i][7].set_text(f"{pts:.0f}" if pts else "—")
             self.cells[i][7].set_name("accent")
+        warnings = r.get("regressions", {})
         self.result_error.set_text(
             "Stopped early"
             if r["stopped"]
-            else "   /   ".join(dict.fromkeys(r["errors"].values()))
+            else "   /   ".join(
+                (
+                    [
+                        f"{len(warnings)} possible regressions. Hover over highlighted medians for details."
+                    ]
+                    if warnings
+                    else []
+                )
+                + list(dict.fromkeys(r["errors"].values()))
+            )
         )
 
     def history(self, page):
-        put(page, label("Run history", "title"))
+        top = put(page, box())
+        put(top, label("Run history", "title"), True)
+        self.inputs.append(
+            put(top, button("Sync history…", lambda: self.cloud_action("sync")))
+        )
         put(
             page,
             label(
@@ -684,6 +706,13 @@ class App:
         panel = put(page, card())
         for k in ("cpu", "board", "ram", "kernel", "workers"):
             put(panel, label(k.upper() + "    /    " + str(self.info[k])))
+        row = put(panel, box())
+        put(row, Gtk.Label(label="GPU    /    New runs"))
+        self.gpu = put(row, choice(["System default"] + s.gpu_names()), True)
+        self.gpu.set_active(s.gpu_index + 1)
+        self.gpu.connect("changed", lambda combo: s.select_gpu(combo.get_active() - 1))
+        self.inputs.append(self.gpu)
+        self.inputs.append(put(row, button("SMART health", self.health)))
         self.usage = put(panel, label("Sampling…", "accent"))
         self.cpu = put(panel, Gtk.ProgressBar())
         self.mem = put(panel, Gtk.ProgressBar())
@@ -750,6 +779,13 @@ class App:
             self.tell("Cloud service not configured. See the Cloud setup guide.")
             return
         report = self.last
+        if cmd == "sync":
+            if not self.confirm(
+                "Sync private history?",
+                f"Send up to 20 saved runs to {os.getenv('PULSE_URL')} and download private summaries? Includes local timestamps, profiles, platform, version and medians. Device names and paths stay local. Nothing is posted to the leaderboard.",
+            ):
+                return
+            self.tell("Syncing private history…")
         if cmd == "upload":
             if not report or report["stopped"]:
                 self.tell("Select a completed run first.")
@@ -792,12 +828,45 @@ class App:
 
         threading.Thread(target=execute, daemon=True).start()
 
-    def export(self):
+    def health(self):
+        if not self.cloud:
+            self.tell("Install pulse-cloud to read drive health.")
+            return
+
+        def show(text):
+            d = Gtk.MessageDialog(
+                transient_for=self.win,
+                modal=True,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text="Drive health",
+            )
+            d.format_secondary_text(text)
+            self.tell("SMART scan finished")
+            d.run()
+            d.destroy()
+
+        def scan():
+            try:
+                p = subprocess.run(
+                    [self.cloud, "health"], capture_output=True, text=True, timeout=35
+                )
+                text = (p.stdout or p.stderr).strip()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                text = error_text(e)
+            GLib.idle_add(show, text)
+
+        self.tell("Reading SMART data…")
+        threading.Thread(target=scan, daemon=True).start()
+
+    def export(self, pdf=False):
         tab = self.tab
         if self.busy or not (
             self.orbit_frames if tab == 3 else self.load_rows if tab == 4 else self.last
         ):
             self.tell("Finish a test first.")
+            return
+        if pdf and (not self.cloud or self.last["stopped"]):
+            self.tell("PDF needs a complete suite and pulse-cloud.")
             return
         d = Gtk.FileChooserDialog(
             title="Export measurements",
@@ -807,12 +876,28 @@ class App:
         d.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
         d.set_do_overwrite_confirmation(True)
         d.set_current_name(
-            {3: "Pulse-Orbit.csv", 4: "Pulse-Stress.csv"}.get(tab, "Pulse-results.csv")
+            "Pulse-results.pdf"
+            if pdf
+            else {3: "Pulse-Orbit.csv", 4: "Pulse-Stress.csv"}.get(
+                tab, "Pulse-results.csv"
+            )
         )
         try:
             if d.run() == Gtk.ResponseType.OK:
                 path = d.get_filename()
-                if tab in (3, 4):
+                if pdf:
+                    with tempfile.TemporaryDirectory() as folder:
+                        source = Path(folder) / "measurements.csv"
+                        s.export(self.last, source)
+                        p = subprocess.run(
+                            [self.cloud, "pdf", str(source), path],
+                            capture_output=True,
+                            text=True,
+                        )
+                        if p.returncode:
+                            self.tell(p.stderr.strip() or "Cannot save PDF")
+                            return
+                elif tab in (3, 4):
                     with open(path, "w", newline="") as f:
                         w = csv.writer(f)
                         if tab == 3:

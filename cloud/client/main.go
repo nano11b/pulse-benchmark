@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-const version = "3.1.0"
+const version = "3.2.0"
 const maxSize = 24 << 20
 
 var semver = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
@@ -134,7 +134,7 @@ func request(method, path string, data []byte, private bool, limit int) ([]byte,
 	if private {
 		token := os.Getenv("PULSE_RESULTS_TOKEN")
 		if len(token) < 32 {
-			return nil, errors.New("missing owner token")
+			return nil, errors.New("missing private results token")
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
@@ -285,6 +285,49 @@ func report(src io.Reader) ([]byte, error) {
 func run(args []string) error {
 	if len(args) > 0 {
 		cmd := args[0]
+		if cmd == "history" && len(args) <= 2 {
+			return listHistory(args[1:])
+		}
+		if len(args) == 1 && (cmd == "sync" || cmd == "sync-window" && showMessage != nil) {
+			msg, err := syncDesktop()
+			if cmd == "sync-window" {
+				if err != nil {
+					msg = err.Error()
+				}
+				showMessage("Private history", msg)
+				return nil
+			}
+			if err == nil {
+				fmt.Println(msg)
+			}
+			return err
+		}
+		if cmd == "sync" && len(args) == 2 {
+			return syncDir(args[1])
+		}
+		if cmd == "board" && len(args) == 3 {
+			return board(args[1], args[2])
+		}
+		if cmd == "share" || cmd == "hide" || cmd == "forget" {
+			return sharing(args)
+		}
+		if cmd == "pdf" && len(args) == 3 {
+			return pdf(args[1], args[2])
+		}
+		if len(args) == 1 && (cmd == "health" || cmd == "health-window" && showMessage != nil) {
+			msg, err := health()
+			if cmd == "health-window" {
+				if err != nil {
+					msg = err.Error()
+				}
+				showMessage("Drive health", msg)
+				return nil
+			}
+			if err == nil {
+				fmt.Println(msg)
+			}
+			return err
+		}
 		if cmd == "keygen" && len(args) == 2 {
 			return keygen(args[1])
 		}
@@ -330,7 +373,7 @@ func run(args []string) error {
 			return e
 		}
 	}
-	return errors.New("usage: pulse-cloud check | update | install | preview CSV | upload CSV | list | delete ID | keygen SEED | sign SEED PLATFORM VERSION FILE PUBLIC_DIR")
+	return errors.New("usage: pulse-cloud sync [DIR] | history [ID] | share ID TEST MODEL | board TEST PROFILE | hide ID | forget ID | health | pdf CSV OUTPUT.pdf | check | update | install | preview CSV | upload CSV | list | delete ID | keygen SEED | sign SEED PLATFORM VERSION FILE PUBLIC_DIR")
 }
 func main() {
 	if err := run(os.Args[1:]); err != nil {

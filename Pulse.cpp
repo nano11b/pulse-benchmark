@@ -11,6 +11,7 @@
 #include <shlobj.h>
 #include <process.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <math.h>
 #include <emmintrin.h>
@@ -63,6 +64,22 @@ static void checkVolume() {
   } else
     copyText(sys.volume, L"Choose a writable folder");
 }
+static IDXGIAdapter1 *adapters[32];
+static int gpuCount, gpuIndex;
+static void chooseGpu(int index) {
+  DXGI_ADAPTER_DESC1 desc = {};
+  if (index < 0 || index >= gpuCount || FAILED(IDXGIAdapter1_GetDesc1(adapters[index], &desc)))
+    return;
+  gpuIndex = index;
+  sys.adapter = adapters[index];
+  fmt(sys.gpu, 160, L"%ls   /   %.1f GiB dedicated", desc.Description,
+      desc.DedicatedVideoMemory / (1024. * MiB));
+  if (gpuCount > 1) {
+    wchar_t name[160];
+    fmt(name, 160, L"GPU %d   /   %ls", index + 1, sys.gpu);
+    copyText(sys.gpu, name);
+  }
+}
 static void detect() {
   registry(L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString",
            sys.processor, sizeof(sys.processor));
@@ -104,14 +121,15 @@ static void detect() {
       DXGI_ADAPTER_DESC1 desc = {};
       if (SUCCEEDED(IDXGIAdapter1_GetDesc1(a, &desc)) &&
           !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-        sys.adapter = a;
-        fmt(sys.gpu, 160, L"%ls   /   %.1f GiB dedicated", desc.Description,
-            desc.DedicatedVideoMemory / (1024. * MiB));
-        break;
+        adapters[gpuCount++] = a;
+        if (gpuCount == 32)
+          break;
+        continue;
       }
       DROP(a);
     }
     DROP(factory);
+    chooseGpu(0);
   }
   DWORD n = GetTempPathW(MAX_PATH, sys.location);
   if (!n || n > MAX_PATH - 48)
@@ -521,6 +539,7 @@ struct Record {
   Plan config;
   wchar_t date[60], location[MAX_PATH], device[160];
   bool interrupted;
+  double loss[N];
   double spread(int job) const {
     const auto &v = sample[job];
     const double middle = score(job);
@@ -794,6 +813,86 @@ static void exportReport() {
                                            : csv(path, record)))
     MessageBox(win, L"Unable to write report.", L"Pulse", MB_ICONERROR);
 }
+// Launch the companion by absolute path. Never route user paths through a shell.
+static void companion(int id) {
+  const bool pdf = id == 61;
+  if (id == 63) {
+    wchar_t endpoint[512] = {}, prompt[920];
+    DWORD size = GetEnvironmentVariableW(L"PULSE_URL", endpoint, 512);
+    if (!size || size >= 512 || !GetEnvironmentVariableW(L"PULSE_RESULTS_TOKEN", NULL, 0)) {
+      MessageBox(
+          win,
+          L"Set PULSE_URL and your private PULSE_RESULTS_TOKEN as described in cloud/README.md.",
+          L"Pulse   /   Offline", MB_ICONINFORMATION);
+      return;
+    }
+    fmt(prompt, 920,
+        L"Sync up to 20 saved runs with %ls?\n\nThis sends local timestamps, profiles, version, "
+        L"platform and medians. No hardware names or paths are included. A private summary file "
+        L"will be saved beside local history. Nothing is posted to the leaderboard.",
+        endpoint);
+    if (MessageBox(win, prompt, L"Pulse   /   Sync private history",
+                   MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES)
+      return;
+  }
+  wchar_t exe[MAX_PATH] = {}, output[MAX_PATH] = L"Pulse-results.pdf", temp[MAX_PATH] = {},
+          dir[MAX_PATH] = {};
+  DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+  if (!n || n >= MAX_PATH || !wcsrchr(exe, L'\\'))
+    return;
+  wcsrchr(exe, L'\\')[1] = 0;
+  if (wcslen(exe) > MAX_PATH - 17)
+    return;
+  wcscat(exe, L"pulse-cloud.exe");
+  if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
+    MessageBox(win, L"Keep pulse-cloud.exe beside Pulse to use reports, SMART and sync.", L"Pulse",
+               MB_ICONINFORMATION);
+    return;
+  }
+  wchar_t args[MAX_PATH * 4];
+  if (pdf) {
+    OPENFILENAMEW o = {};
+    o.lStructSize = sizeof(o);
+    o.hwndOwner = win;
+    o.lpstrFile = output;
+    o.nMaxFile = MAX_PATH;
+    o.lpstrFilter = L"PDF report\0*.pdf\0";
+    o.lpstrDefExt = L"pdf";
+    o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&o))
+      return;
+    DWORD len = GetTempPathW(MAX_PATH, dir);
+    if (!len || len > MAX_PATH - 16 || !GetTempFileNameW(dir, L"pls", 0, temp) ||
+        !csv(temp, record)) {
+      if (*temp)
+        DeleteFileW(temp);
+      MessageBox(win, L"Unable to prepare the report.", L"Pulse", MB_ICONERROR);
+      return;
+    }
+    fmt(args, MAX_PATH * 4, L"\"%ls\" pdf \"%ls\" \"%ls\"", exe, temp, output);
+  } else
+    fmt(args, MAX_PATH * 4, L"\"%ls\" %ls", exe, id == 63 ? L"sync-window" : L"health-window");
+  STARTUPINFOW si = {};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi = {};
+  bool ok = CreateProcessW(exe, args, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+  if (ok) {
+    if (pdf) {
+      DWORD code = 1;
+      ok = WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0 &&
+           GetExitCodeProcess(pi.hProcess, &code) && code == 0;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  if (pdf)
+    DeleteFileW(temp);
+  if (!ok)
+    MessageBox(win,
+               L"Could not complete this action. Check pulse-cloud.exe, the measurements and "
+               L"output folder.",
+               L"Pulse", MB_ICONERROR);
+}
 static void chooseFolder() {
   BROWSEINFOW bi = {};
   bi.hwndOwner = win;
@@ -947,7 +1046,8 @@ static void tile(int g, int x, int y) {
   txt(x + 58, y + 15, 260, 19, on ? white : muted, groups[g], 1);
   box(x + 402, y + 18, 40, 21, on ? accent : line, 11);
   box(x + (on ? 424 : 405), y + 21, 15, 15, on ? bg : muted, 8);
-  const wchar_t *sub[] = {sys.processor, sys.gpu, sys.capacity, sys.volume};
+  const wchar_t *sub[] = {sys.processor, record.count[3] ? record.device : sys.gpu, sys.capacity,
+                          sys.volume};
   txt(x + 20, y + 50, 424, 14, muted, sub[g]);
   box(x + 20, y + 79, 422, 1, line);
   for (int i = beginAt[g]; i < beginAt[g + 1]; i++) {
@@ -1023,12 +1123,19 @@ static void hardware() {
     if (i < 7)
       box(54, y + 33, 890, 1, line);
   }
-  txt(33, 609, 674, 15, muted,
-      L"Storage tests create a temporary file here and remove it when closed.");
+  button(!busy && gpuCount > 1 ? 60 : -1, 32, 594, 205, 46,
+         gpuCount > 1 ? L"Switch GPU  →"
+         : gpuCount   ? L"One GPU detected"
+                      : L"No GPU detected");
+  button(!busy ? 62 : -1, 250, 594, 203, 46, L"SMART health");
+  txt(33, 660, 900, 14, muted,
+      L"GPU selection applies to new runs. SMART readings require smartmontools and drive access.");
   button(busy ? -1 : 6, 750, 594, 217, 46, L"Choose test folder");
 }
 static void results() {
   txt(32, 87, 650, 28, white, L"Benchmark results", 1);
+  if (completed && !record.interrupted)
+    button(!busy ? 61 : -1, 587, 89, 160, 41, L"Save PDF");
   button(17, 760, 89, 208, 41, L"View scores  →");
   if (!record.config.passes) {
     txt(33, 140, 900, 17, muted, L"Run a benchmark to see measurements here.");
@@ -1067,13 +1174,25 @@ static void results() {
     resultText(record, i, text, false);
     if (!record.config.enabled[g])
       copyText(text, L"Skipped");
-    txt(x[6], y, 105, 15, white, text, 1, DT_RIGHT);
+    txt(x[6], y, 105, 15, record.loss[i] >= 10 ? accents[3] : white, text, 1, DT_RIGHT);
     double variation = record.spread(i);
     if (variation >= 0)
       fmt(text, 180, L"%.1f%%", variation);
     else
       copyText(text, L"—");
     txt(x[7], y, 105, 15, variation > 10 ? accents[3] : muted, text, 0, DT_RIGHT);
+  }
+  int worst = -1;
+  for (int i = 0; i < N; i++)
+    if (record.loss[i] >= 10 && (worst < 0 || record.loss[i] > record.loss[worst]))
+      worst = i;
+  if (worst >= 0) {
+    fmt(text, 180,
+        L"Possible regression of 10%% or more. Largest change in %ls  %+.1f%% "
+        L"vs recent runs.",
+        jobs[worst], (worst == 7 ? 1 : -1) * record.loss[worst]);
+    txt(32, 652, 937, 14, accents[3], text);
+    return;
   }
   txt(32, 652, 930, 14, muted,
       record.config.passes == 3
@@ -1164,6 +1283,9 @@ struct Entry {
   int passes;
   double score[N];
 };
+static_assert(sizeof(Entry) == 864 && offsetof(Entry, passes) == 764 &&
+                  offsetof(Entry, score) == 768,
+              "Update the history reader in cloud/client/desktop.go");
 static Entry history[20];
 static int runs, selected;
 static wchar_t histPath[MAX_PATH];
@@ -1317,6 +1439,29 @@ static void afterRun() {
   details = false;
   scoreNotice[0] = 0;
   auto &e = history[0];
+  for (int i = 0; i < N; i++) {
+    if (!e.score[i])
+      continue;
+    double recent[5];
+    int n = 0;
+    for (int k = 1; k < runs && n < 5; k++) {
+      const Entry &old = history[k];
+      if (old.passes != e.passes || !old.score[i] || wcscmp(e.processor, old.processor) ||
+          (i == 3 && wcscmp(e.gpu, old.gpu)) ||
+          (i >= 8 && (e.drive != old.drive || record.location[1] != L':')))
+        continue;
+      int p = n++;
+      while (p && recent[p - 1] > old.score[i]) {
+        recent[p] = recent[p - 1];
+        --p;
+      }
+      recent[p] = old.score[i];
+    }
+    if (n >= 3) {
+      double baseline = (recent[(n - 1) / 2] + recent[n / 2]) * .5;
+      record.loss[i] = 100 * (i == 7 ? e.score[i] - baseline : baseline - e.score[i]) / baseline;
+    }
+  }
   if (usable(e) && !bases[e.passes == 3].passes)
     pin(e);
 }
@@ -1646,8 +1791,8 @@ static void past() {
   txt(51, 187, 260, 14, muted, L"TEST   /   UNIT", 1);
   for (int k = 0; k < (b ? 2 : 1); k++) {
     Entry &e = history[selected + k];
-    fmt(t, 160, L"%ls   •   %ls", e.date, e.passes == 1 ? L"Quick" : L"Extended");
-    txt(311 + 239 * k, 186, 228, 14, k ? muted : white, t, 1, DT_RIGHT);
+    fmt(t, 160, L"%ls  •  %ls", e.date, e.passes == 1 ? L"Quick" : L"Extended");
+    txt(311 + 239 * k, 186, 228, 13, k ? muted : white, t, 1, DT_RIGHT);
   }
   txt(803, 187, 140, 14, muted, L"CHANGE", 1, DT_RIGHT);
   for (int j = 0; j < N; j++) {
@@ -1676,9 +1821,9 @@ static void past() {
           t, 1, DT_RIGHT);
     }
   }
-  txt(32, 632, 930, 14, muted,
-      L"Each run is compared with the one before it. Green indicates improvement. Different "
-      L"profiles are not compared.");
+  txt(32, 637, 728, 14, muted,
+      L"Green indicates improvement over the prior run. Comparisons require matching profiles.");
+  button(!busy && persisted ? 63 : -1, 775, 624, 192, 42, L"Sync history…");
 }
 
 static void orbit() {
@@ -1874,7 +2019,7 @@ static void paint() {
   for (int j = 0; j < 6; j++)
     stroke(xs[j], ys[j], xs[j + 1], ys[j + 1], lime, 3);
   txt(85, 15, 85, 27, white, L"Pulse", 1);
-  txt(166, 24, 70, 13, lime, L"3.1", 1);
+  txt(166, 24, 70, 13, lime, L"3.2", 1);
   const wchar_t *nav[] = {L"Overview", L"System",  L"Results", L"Monitor",
                           L"History",  L"3D test", L"Stress",  L"Scores"};
   for (int i = 0; i < 8; i++) {
@@ -1967,7 +2112,13 @@ static void action(int id) {
     return;
   if (id != 46)
     armed = false;
-  if (id == 50 && !busy && runs)
+  if (id == 60 && !busy && gpuCount > 1) {
+    chooseGpu((gpuIndex + 1) % gpuCount);
+    hasScene = false;
+    copyText(message, L"GPU changed. Run again for new measurements.");
+  } else if (id >= 61 && id <= 63 && !busy)
+    companion(id);
+  else if (id == 50 && !busy && runs)
     setReference(history[selected]);
   else if (id == 51 && !busy)
     importReference();
@@ -2172,7 +2323,7 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
   RECT r = {0, 0, px(W), px(H)};
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
   AdjustWindowRect(&r, style, FALSE);
-  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 3.1   /   PC Benchmark", style, CW_USEDEFAULT,
+  HWND w = CreateWindowW(wc.lpszClassName, L"Pulse 3.2   /   PC Benchmark", style, CW_USEDEFAULT,
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, h, NULL);
   if (!w)
     return 1;
@@ -2182,7 +2333,9 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE, PWSTR, int show) {
     TranslateMessage(&msg);
     DispatchMessage(&msg);
   }
-  DROP(sys.adapter);
+  for (int i = 0; i < gpuCount; i++) {
+    DROP(adapters[i]);
+  }
   CoUninitialize();
   return 0;
 }

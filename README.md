@@ -1,8 +1,8 @@
 # Pulse Benchmark
 
-Pulse 3.1 benchmarks Windows 10/11 x64 and Debian amd64. Both ports use the same native CPU and memory workloads. Graphics use DirectX on Windows and OpenGL on Debian. Local benchmarks do not require a connection.
+Pulse 3.2 benchmarks Windows 10/11 x64 and Debian amd64. Both ports use the same native CPU and memory workloads. Graphics use DirectX on Windows and OpenGL on Debian. Local benchmarks do not require a connection.
 
-**New in 3.1** — a Debian GTK desktop, a headless Linux runner, three-pass spread indicators and an optional Cloudflare service for signed updates and private reports.
+**New in 3.2** — GPU selection, read-only SMART diagnostics, regression warnings, PDF reports, private history sync and opt-in community comparisons. Cloudflare support is configured for local development. No hosted service or credentials are included.
 
 - [Debian installation, CLI and build instructions](linux/README.md)
 - [Windows user guide](README.txt)
@@ -13,9 +13,17 @@ Pulse 3.1 benchmarks Windows 10/11 x64 and Debian amd64. Both ports use the same
 ## Get started
 
 1. Build from source or use the appropriate package. The Windows executable and Debian package are unsigned.
-2. Open **Pulse-3.1.exe** on Windows or **pulse-benchmark** on Debian. Close background workloads, check the selected storage folder and keep your power settings consistent.
+2. Open **Pulse-3.2.exe** on Windows or **pulse-benchmark** on Debian. Close background workloads, check the selected storage folder and keep your power settings consistent.
 3. Run **Quick** for a single sample or **Extended** for the median of three samples.
 4. Open **Results** to inspect and export the measurements. Use **Scores** on Windows or **History** on Debian to compare against a reference.
+
+## Using 3.2
+
+- **System** lets you choose a GPU for the next compute, 3D and stress runs. Windows cycles through hardware adapters. Debian lists devices exposed by EGL. The choice lasts for the session.
+- **System → SMART health** reads available drive status, temperatures, power-on hours, NVMe endurance and error counters, or common ATA attributes. Install smartmontools 7+ separately and ensure your user has device access. Pulse neither changes drive settings nor elevates privileges. SMART status cannot predict every failure.
+- **Results → Save PDF** writes a one-page suite report with hardware descriptions, a timestamp, pass readings and medians. The built-in PDF fonts replace non-ASCII characters with question marks.
+- **Results** highlights a possible regression when throughput falls by at least 10% or memory latency rises by at least 10% against the median of the last three to five comparable results for that test. Comparisons match CPU and profile, plus GPU for compute or volume for storage. Debian also matches RAM size and worker count. Repeat under similar power and temperature conditions before drawing conclusions.
+- **History → Sync history** asks before sending saved run summaries to your configured service. Downloaded summaries stay separate from local scoring references. Use the optional command-line helper to share a single test or view a members-only leaderboard. See the [cloud guide](cloud/README.md) for setup and privacy details.
 
 ## Tests and reports
 
@@ -46,11 +54,13 @@ Install [Zig 0.13.0](https://ziglang.org/download/#release-0.13.0) on your PATH.
 build.cmd
 ```
 
-This creates `Pulse-3.1.exe`. A Linux host with Zig 0.13.0 can cross-compile the same Windows target with
+This creates `Pulse-3.2.exe`. A Linux host with Zig 0.13.0 can cross-compile the same Windows target with
 
 ```sh
 tail -n 1 build.cmd | tr -d '\r' | sh
 ```
+
+For PDF, SMART and sync, build the [Go helper](cloud/README.md#build-the-helper) and put `pulse-cloud.exe` next to `Pulse-3.2.exe`. Both files are in the portable ZIP.
 
 For sensor setup, benchmark methodology and interpretation, see the [user guide](README.txt).
 

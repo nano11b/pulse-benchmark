@@ -60,6 +60,8 @@ native = c.CDLL(str(ROOT / "libpulsebench.so"))
 NOTIFY = c.CFUNCTYPE(None)
 FRAME = c.CFUNCTYPE(None, c.c_void_p, c.c_double, c.c_double)
 for name, result, args in (
+    ("device_count", c.c_int, []),
+    ("select_device", c.c_int, [c.c_int]),
     ("measure", c.c_double, [c.c_int, c.c_int, c.c_double]),
     ("graphics", c.c_double, [c.c_char_p, c.c_double]),
     ("orbit", c.c_int, [c.c_int, c.c_int, c.c_double, FRAME]),
@@ -120,6 +122,32 @@ def software(name):
             "software rasterizer",
         )
     )
+
+
+gpu_index = -1
+
+
+def select_gpu(index):
+    global gpu_index
+    if not native.select_device(index):
+        raise ValueError("Unknown GPU. Run --list-gpus for available indices.")
+    gpu_index = index
+
+
+def gpu_names():
+    names = []
+    try:
+        for i in range(native.device_count()):
+            buf = c.create_string_buffer(256)
+            name = "OpenGL 4.3 unavailable"
+            if native.select_device(i) and native.graphics(buf, 0):
+                name = buf.value.decode(errors="replace")
+                if software(name):
+                    name += " (software)"
+            names.append(f"{i}   /   {name}")
+    finally:
+        select_gpu(gpu_index)
+    return names
 
 
 def temps():
@@ -184,9 +212,15 @@ def disk(folder, blocks, report):
 
 def run(groups, extended, folder, progress=lambda *args: None, allow_software=False):
     info = system()
+    info["gpu_index"] = gpu_index
+    if "disk" in groups:
+        try:
+            info["volume"] = os.stat(folder).st_dev
+        except OSError:
+            pass
     passes = 3 if extended else 1
     report = dict(
-        version="3.1",
+        version="3.2",
         date=datetime.now().isoformat(timespec="seconds"),
         system=info,
         profile="Extended" if extended else "Quick",
@@ -330,9 +364,47 @@ def history():
     return {"runs": [], "references": {}}
 
 
+def regressions(current, previous):
+    """Compare medians from up to five earlier comparable runs per test."""
+    warnings = {}
+    if current["stopped"]:
+        return warnings
+    for i, samples in enumerate(current["samples"]):
+        value = metrics(samples)[0]
+        if not value:
+            continue
+        keys = ("cpu", "workers", "ram")
+        if i == 3:
+            keys += ("gpu", "gpu_index")
+        elif i >= 8:
+            keys += ("volume",)
+        recent = []
+        for run in previous:
+            if run["stopped"] or run["profile"] != current["profile"]:
+                continue
+            if any(
+                k not in current["system"]
+                or current["system"][k] != run["system"].get(k)
+                for k in keys
+            ):
+                continue
+            old = metrics(run["samples"][i])[0]
+            if old:
+                recent.append(old)
+            if len(recent) == 5:
+                break
+        if len(recent) >= 3:
+            base = median(recent)
+            loss = (value - base if i == 7 else base - value) / base
+            if loss >= 0.10:
+                warnings[str(i)] = round(loss * 100, 1)
+    return warnings
+
+
 def remember(state, r):
     if r["stopped"]:
         return
+    r["regressions"] = regressions(r, state["runs"])
     state["runs"] = [r] + state["runs"][:19]
     if any(scores(r, r)):
         state["references"].setdefault(r["profile"], r)

@@ -69,3 +69,24 @@ class SuiteTests(unittest.TestCase):
                 self.skipTest("Direct I/O not supported")
             self.assertEqual(set(result), {8, 9, 10, 11})
             self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_regressions(self):
+        from copy import deepcopy
+
+        self.report["system"].update(ram="16", volume=42, gpu_index=0)
+        old = deepcopy(self.report)
+        self.report["samples"] = [[9] * 3 for _ in range(12)]
+        self.assertFalse(s.regressions(self.report, [old] * 2))
+        self.assertEqual(len(s.regressions(self.report, [old] * 3)), 11)
+        self.report["samples"][7] = [13] * 3
+        self.report["system"].update(volume=3, gpu_index=1)
+        self.assertEqual(set(s.regressions(self.report, [old] * 3)), set("0124567"))
+        self.report["profile"] = "Quick"
+        self.assertFalse(s.regressions(self.report, [old] * 3))
+
+    def test_device_index(self):
+        s.select_gpu(-1)
+        for index in (-2, s.native.device_count()):
+            with self.assertRaises(ValueError):
+                s.select_gpu(index)
+        self.assertEqual(s.gpu_index, -1)

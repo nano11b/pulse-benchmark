@@ -9,7 +9,7 @@ import suite as s
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Pulse 3.1 for Debian")
+    parser = argparse.ArgumentParser(description="Pulse 3.2 for Debian")
     parser.add_argument(
         "--run", action="store_true", help="run the suite without a desktop"
     )
@@ -26,8 +26,24 @@ def main():
         action="store_true",
         help="allow software GL for diagnostics",
     )
-    parser.add_argument("--version", action="version", version="Pulse 3.1.0")
+    parser.add_argument("--version", action="version", version="Pulse 3.2.0")
+    parser.add_argument(
+        "--list-gpus", action="store_true", help="list EGL devices and exit"
+    )
+    parser.add_argument(
+        "--gpu",
+        type=int,
+        default=-1,
+        help="EGL device index, default -1 uses the system renderer",
+    )
     args = parser.parse_args()
+    if args.list_gpus:
+        print("-1   /   System default", *s.gpu_names(), sep="\n")
+        return 0
+    try:
+        s.select_gpu(args.gpu)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.run:
         if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             parser.error("No display. Use --run for a headless benchmark.")
@@ -40,6 +56,7 @@ def main():
         parser.error("Unknown test. Choose cpu,gpu,ram,disk.")
     signal.signal(signal.SIGINT, lambda *_: s.cancel())
     r = s.run(groups, args.extended, args.folder, allow_software=args.allow_software)
+    r["regressions"] = s.regressions(r, s.history()["runs"])
     if args.output:
         s.export(r, args.output)
     print(json.dumps(r, indent=2))

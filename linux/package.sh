@@ -22,16 +22,16 @@ LAUNCHER
 chmod 755 "$dest/usr/bin/pulse-benchmark"
 cat > "$dest/DEBIAN/control" <<CONTROL
 Package: pulse-benchmark
-Version: 3.1.0-1
+Version: 3.2.0-1
 Architecture: amd64
 Section: utils
 Priority: optional
 Maintainer: Pulse Benchmark <222897500+nano11b@users.noreply.github.com>
 Depends: libc6 (>= 2.34), libstdc++6, libgcc-s1, libepoxy0, libegl1, libgl1, python3 (>= 3.11), python3-gi, gir1.2-gtk-3.0, librsvg2-common
-Recommends: xdg-utils, ca-certificates
+Recommends: xdg-utils, ca-certificates, smartmontools
 Homepage: https://github.com/nano11b/pulse-benchmark
 Description: Local CPU, GPU, memory and storage benchmarks
  Native workloads, a GTK dashboard, a headless runner, reference comparisons,
  and optional signed update checks and private cloud reporting.
 CONTROL
-dpkg-deb --root-owner-group -Zxz --build "$dest" build/pulse-benchmark_3.1.0-1_amd64.deb
+dpkg-deb --root-owner-group -Zxz --build "$dest" build/pulse-benchmark_3.2.0-1_amd64.deb
