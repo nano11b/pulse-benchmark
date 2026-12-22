@@ -2,57 +2,75 @@
 #define _UNICODE
 #include <windows.h>
 #include <wbemidl.h>
-#include <math.h>
+#include "src/hardware/SensorTypes.h"
 
-// All WMI calls stay off both the window thread and the workload controller.
-// Use only CPU/GPU temperature readings, never ACPI chassis thermal zones.
+// WMI is optional and entirely off the UI and benchmark threads. Reject partial
+// result sets so a stalled provider can't hide the loss of its hottest sensor.
+namespace {
 struct Text {
   BSTR value;
-  Text(const wchar_t *s) : value(SysAllocString(s)) {}
+  explicit Text(const wchar_t *s) : value(SysAllocString(s)) {}
   ~Text() { SysFreeString(value); }
 };
-extern "C" void readTemperatures(int *cpu, int *gpu) {
-  *cpu = *gpu = 0;
+struct Field {
+  VARIANT v = {};
+  Field(IWbemClassObject *obj, const wchar_t *name) { obj->Get(name, 0, &v, nullptr, nullptr); }
+  const wchar_t *lower() { return v.vt == VT_BSTR && v.bstrVal ? _wcslwr(v.bstrVal) : L""; }
+  double number() const {
+    if (v.vt == VT_R4)
+      return v.fltVal;
+    if (v.vt == VT_R8)
+      return v.dblVal;
+    if (v.vt == VT_I4)
+      return v.lVal;
+    return -1;
+  }
+  ~Field() { VariantClear(&v); }
+};
+
+bool collect(IEnumWbemClassObject *rows, telemetry::Sensors &snapshot) {
+  const ULONGLONG deadline = GetTickCount64() + 2000;
+  for (int j = 0; j < 4096 && GetTickCount64() < deadline; ++j) {
+    IWbemClassObject *obj = nullptr;
+    ULONG count = 0;
+    HRESULT result = rows->Next(700, 1, &obj, &count);
+    if (result != WBEM_S_NO_ERROR || !count || !obj) {
+      if (obj)
+        obj->Release();
+      return result == WBEM_S_FALSE && !count;
+    }
+    Field id(obj, L"Identifier"), kind(obj, L"SensorType"), name(obj, L"Name"),
+        value(obj, L"Value");
+    obj->Release();
+    const wchar_t *identifier = id.lower(), *type = kind.lower();
+    if (!*identifier || !*type)
+      return false;
+    snapshot.add(identifier, type, name.lower(), value.number());
+  }
+  return false;
+}
+} // namespace
+
+bool readSensors(telemetry::Sensors &snapshot) {
   if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED)))
-    return;
+    return false;
   IWbemLocator *loc = nullptr;
   IWbemServices *svc = nullptr;
   IEnumWbemClassObject *rows = nullptr;
   Text path(L"ROOT\\LibreHardwareMonitor"), language(L"WQL"),
-      query(L"SELECT Identifier,Value FROM Sensor WHERE SensorType='Temperature'");
-  if (SUCCEEDED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_IWbemLocator,
-                                 (void **)&loc)) &&
-      SUCCEEDED(loc->ConnectServer(path.value, nullptr, nullptr, nullptr,
-                                   WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &svc)) &&
-      SUCCEEDED(CoSetProxyBlanket(svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
-                                  RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr,
-                                  EOAC_NONE)) &&
-      SUCCEEDED(svc->ExecQuery(language.value, query.value,
-                               WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr,
-                               &rows))) {
-    for (int j = 0; j < 300; j++) {
-      IWbemClassObject *obj = nullptr;
-      ULONG count = 0;
-      if (FAILED(rows->Next(700, 1, &obj, &count)) || !count)
-        break;
-      VARIANT id = {}, value = {}, num = {};
-      if (SUCCEEDED(obj->Get(L"Identifier", 0, &id, nullptr, nullptr)) && id.vt == VT_BSTR &&
-          id.bstrVal && SUCCEEDED(obj->Get(L"Value", 0, &value, nullptr, nullptr)) &&
-          value.vt != VT_NULL && SUCCEEDED(VariantChangeType(&num, &value, 0, VT_R8)) &&
-          num.dblVal > 0 && num.dblVal < 200) {
-        _wcslwr(id.bstrVal);
-        int temp = (int)ceil(num.dblVal);
-        if (wcsstr(id.bstrVal, L"cpu/") && temp > *cpu)
-          *cpu = temp;
-        if (wcsstr(id.bstrVal, L"gpu") && temp > *gpu)
-          *gpu = temp;
-      }
-      VariantClear(&id);
-      VariantClear(&value);
-      VariantClear(&num);
-      obj->Release();
-    }
-  }
+      query(L"SELECT Identifier,SensorType,Name,Value FROM Sensor");
+  bool ok = path.value && language.value && query.value &&
+            SUCCEEDED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_IWbemLocator, (void **)&loc)) &&
+            SUCCEEDED(loc->ConnectServer(path.value, nullptr, nullptr, nullptr,
+                                         WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &svc)) &&
+            SUCCEEDED(CoSetProxyBlanket(svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                                        RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+                                        nullptr, EOAC_NONE)) &&
+            SUCCEEDED(svc->ExecQuery(language.value, query.value,
+                                     WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr,
+                                     &rows)) &&
+            collect(rows, snapshot);
   if (rows)
     rows->Release();
   if (svc)
@@ -60,4 +78,5 @@ extern "C" void readTemperatures(int *cpu, int *gpu) {
   if (loc)
     loc->Release();
   CoUninitialize();
+  return ok;
 }

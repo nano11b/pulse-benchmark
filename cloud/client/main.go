@@ -26,7 +26,7 @@ import (
 	"time"
 )
 
-const version = "3.3.0"
+var version = "3.3.0"
 const production = "https://pulse-benchmark.labspool.workers.dev"
 const trustedKey = "f3ba592bbf20945bcae410075abcd06d12ee0a61abc969d1a86c8ff65e51a956"
 

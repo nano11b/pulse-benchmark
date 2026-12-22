@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -187,6 +188,10 @@ func (v vaultClient) fetch(kind string) ([][]byte, error) {
 	return items, nil
 }
 func vaultCommand(cmd, kind string) error {
+	v4 := kind == "suite4"
+	if v4 {
+		kind = "suite"
+	}
 	if kind != "suite" && kind != "orbit" && kind != "stress" {
 		return errors.New("choose suite, orbit or stress")
 	}
@@ -196,6 +201,12 @@ func vaultCommand(cmd, kind string) error {
 	key, e := deviceKey(false)
 	if e != nil {
 		return e
+	}
+	// Isolate versioned records so older Pulse binaries can still read their history.
+	if v4 {
+		h := hmac.New(sha256.New, key)
+		h.Write([]byte("Pulse 4 Windows suite"))
+		key = h.Sum(nil)
 	}
 	v, e := openVault(key)
 	if e != nil {
@@ -207,7 +218,11 @@ func vaultCommand(cmd, kind string) error {
 		if e != nil {
 			return e
 		}
-		if kind == "suite" && runtime.GOOS == "windows" {
+		if v4 {
+			if len(data) < 5 || string(data[:4]) != "PLS4" {
+				return errors.New("invalid result")
+			}
+		} else if kind == "suite" && runtime.GOOS == "windows" {
 			if len(data) != 864 {
 				return errors.New("invalid suite")
 			}
@@ -222,6 +237,9 @@ func vaultCommand(cmd, kind string) error {
 		rows, e := v.fetch(kind)
 		if e != nil {
 			return e
+		}
+		if v4 {
+			return writeSuiteFrames(os.Stdout, rows)
 		}
 		if kind == "suite" && runtime.GOOS == "windows" {
 			for _, data := range rows {
@@ -245,4 +263,19 @@ func vaultCommand(cmd, kind string) error {
 		return nil
 	}
 	return errors.New("unsupported action")
+}
+
+func writeSuiteFrames(out io.Writer, rows [][]byte) error {
+	for _, r := range rows {
+		if len(r) < 5 || len(r) > 6000 || string(r[:4]) != "PLS4" {
+			return errors.New("invalid suite frame")
+		}
+		if err := binary.Write(out, binary.LittleEndian, uint32(len(r)-4)); err != nil {
+			return err
+		}
+		if _, err := out.Write(r[4:]); err != nil {
+			return err
+		}
+	}
+	return nil
 }

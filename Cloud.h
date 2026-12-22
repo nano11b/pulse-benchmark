@@ -14,7 +14,7 @@ static bool prepareHelper() {
     return false;
   wcscat(dir, L"\\PulseBench");
   CreateDirectoryW(dir, NULL);
-  fmt(helperPath, MAX_PATH, L"%ls\\pulse-cloud-3.3.0.exe", dir);
+  fmt(helperPath, MAX_PATH, L"%ls\\pulse-cloud-4.0.0.exe", dir);
   HANDLE file =
       CreateFileW(helperPath, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
   if (file != INVALID_HANDLE_VALUE) {
@@ -46,7 +46,7 @@ struct Pipe {
   HANDLE r = NULL, w = NULL;
   bool create(bool input) {
     SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
-    return CreatePipe(&r, &w, &sa, 32768) &&
+    return CreatePipe(&r, &w, &sa, 131072) &&
            SetHandleInformation(input ? w : r, HANDLE_FLAG_INHERIT, 0);
   }
   ~Pipe() {
@@ -59,8 +59,7 @@ struct Pipe {
 
 static bool helperReady, cloudOn;
 static int syncing;
-static wchar_t cloudNotice[144] =
-    L"Session only. Use Cloud off to enable encrypted automatic saving.";
+static wchar_t cloudNotice[144] = L"Encrypted Cloudflare saving is off.";
 static bool helper(const wchar_t *command, const void *input = NULL, DWORD n = 0,
                    void *output = NULL, DWORD capacity = 0, DWORD *used = NULL) {
   if (!helperReady)
@@ -124,14 +123,13 @@ struct CloudJob {
   const wchar_t *command;
   DWORD size;
   bool restore, ok;
-  BYTE input[1024];
-  Entry items[20];
+  BYTE input[6000];
+  BYTE items[120000];
 };
 static unsigned __stdcall cloudThread(void *p) {
   auto j = (CloudJob *)p;
   if (j->restore) {
-    j->ok = helper(j->command, NULL, 0, j->items, sizeof(j->items), &j->size) &&
-            j->size % sizeof(Entry) == 0;
+    j->ok = helper(j->command, NULL, 0, j->items, sizeof(j->items), &j->size);
   } else
     j->ok = helper(j->command, j->input, j->size);
   if (!PostMessageW(win, CLOUD_DONE, 0, (LPARAM)j))
@@ -139,7 +137,7 @@ static unsigned __stdcall cloudThread(void *p) {
   return 0;
 }
 static void startCloud(const wchar_t *cmd, const void *data = NULL, DWORD size = 0) {
-  if (!cloudOn)
+  if (!cloudOn || size > 6000)
     return;
   auto j = (CloudJob *)calloc(1, sizeof(CloudJob));
   if (!j)
@@ -152,7 +150,7 @@ static void startCloud(const wchar_t *cmd, const void *data = NULL, DWORD size =
   HANDLE h = (HANDLE)_beginthreadex(NULL, 0, cloudThread, j, 0, NULL);
   if (!h) {
     free(j);
-    copyText(cloudNotice, L"Cloudflare unavailable. Run kept in memory only.");
+    copyText(cloudNotice, L"Cloudflare unavailable. Could not sync.");
     return;
   }
   CloseHandle(h);
@@ -162,25 +160,47 @@ static void startCloud(const wchar_t *cmd, const void *data = NULL, DWORD size =
 static void cloudFinished(CloudJob *j) {
   syncing--;
   if (j->ok && j->restore) {
-    for (unsigned k = 0; k < j->size / sizeof(Entry) && runs < 20; k++) {
-      Entry &e = j->items[k];
-      e.date[59] = e.processor[159] = e.gpu[159] = 0;
-      if (e.passes != 1 && e.passes != 3)
-        continue;
+    DWORD pos = 0;
+    bool legacy = !wcscmp(j->command, L"recall suite");
+    while (pos < j->size && runs < 200) {
+      Entry e = {};
+      if (legacy) {
+        library::LegacyEntry old;
+        if (j->size - pos < sizeof(old))
+          break;
+        memcpy(&old, j->items + pos, sizeof(old));
+        pos += sizeof(old);
+        if (!library::upgrade(old, e))
+          continue;
+      } else {
+        DWORD len;
+        if (j->size - pos < 4)
+          break;
+        memcpy(&len, j->items + pos, 4);
+        pos += 4;
+        if (!len || len > j->size - pos)
+          break;
+        bool good = library::decode(e, j->items + pos, (int)len);
+        pos += len;
+        if (!good)
+          continue;
+      }
       bool duplicate = false;
       for (int i = 0; i < runs; i++)
-        if (!wcscmp(history[i].date, e.date))
+        if (sameRun(e, history[i]))
           duplicate = true;
       if (!duplicate)
         history[runs++] = e;
     }
-    initialReferences();
-    copyText(cloudNotice, L"Cloudflare history loaded. Up to 20 recent runs are shown.");
+    if (!legacy && cloudOn)
+      startCloud(L"recall suite");
+    else
+      copyText(cloudNotice, L"Encrypted history loaded.");
   } else if (j->ok)
     copyText(cloudNotice, L"Saved to Cloudflare. Automatic saving is on.");
   else {
     copyText(cloudNotice, j->restore ? L"History unavailable. Check your connection and refresh."
-                                     : L"Cloudflare save failed. This run is in memory only.");
+                                     : L"Cloudflare save failed. Check your connection.");
     if (!j->restore)
       MessageBox(win, cloudNotice, L"Pulse", MB_ICONWARNING);
   }
@@ -191,12 +211,12 @@ static void initCloud() {
   char state[8] = {};
   DWORD length = 0;
   if (!helper(L"autosave status", NULL, 0, state, sizeof(state), &length)) {
-    copyText(cloudNotice, L"Cloud helper unavailable. Session only.");
+    copyText(cloudNotice, L"Cloud helper unavailable.");
     return;
   }
   cloudOn = length == 2 && !memcmp(state, "on", 2);
   if (cloudOn)
-    startCloud(L"recall suite");
+    startCloud(L"recall suite4");
 }
 static void toggleCloud() {
   if (!helperReady) {
@@ -206,11 +226,11 @@ static void toggleCloud() {
   }
   const wchar_t *description =
       cloudOn
-          ? L"Stop automatic saving? New results will stay in memory. This keeps existing "
+          ? L"Stop automatic saving? Local settings will stay unchanged. This keeps existing "
             L"Cloudflare history."
           : L"Automatically save future completed runs to Pulse on Cloudflare?\n\nSuite "
             L"measurements, hardware details and Orbit and stress summaries are encrypted on this "
-            L"PC. Cloudflare keeps the last 20 per type. Only your key and preference are stored "
+            L"PC. Cloudflare keeps the last 20 per type. Your key and preference are stored "
             L"here. Nothing is posted to a leaderboard. You can turn this off at any time.";
   if (MessageBox(win, description, L"Pulse   /   Cloudflare auto-save",
                  MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
@@ -222,9 +242,9 @@ static void toggleCloud() {
   }
   cloudOn = !cloudOn;
   if (cloudOn)
-    startCloud(L"recall suite");
+    startCloud(L"recall suite4");
   else
-    copyText(cloudNotice, L"Cloudflare auto-save off. New results stay in memory only.");
+    copyText(cloudNotice, L"Cloudflare auto-save off. Local settings unchanged.");
 }
 static void saveExtras(bool orbitTest) {
   if (!cloudOn)
@@ -241,15 +261,27 @@ static void saveExtras(bool orbitTest) {
              "{\"time\":\"%s\",\"height\":%d,\"frames\":%d,\"fps\":%.4f,\"low\":%.4f,\"p99\":%.4f}",
              stamp, scene.height, scene.frames, scene.fps, scene.low, scene.slow);
   } else {
-    if (!load.n || !wcscmp(load.state, L"Stopped by user") ||
-        !wcscmp(load.state, L"Incomplete test"))
+    if (!load.n || !load.outcome || load.outcome == 2)
       return;
+    const wchar_t *states[] = {L"incomplete", L"completed",    L"cancelled",
+                               L"failed",     L"thermal stop", L"sensor lost"};
     auto &row = load.rows[load.n - 1];
     snprintf(json, sizeof(json),
              "{\"time\":\"%s\",\"mode\":\"%ls\",\"result\":\"%ls\",\"seconds\":%.3f,\"limit\":%d,"
              "\"cpu\":%ld,\"ram\":%ld,\"gpu\":%ld}",
-             stamp, modes[load.mode], load.state, row.elapsed, load.limit, row.count[0],
+             stamp, modes[load.mode], states[load.outcome], row.elapsed, load.limit, row.count[0],
              row.count[1], row.count[2]);
   }
   startCloud(orbitTest ? L"store orbit" : L"store stress", json, (DWORD)strlen(json));
+}
+
+static void syncSuite(const Entry &e) {
+  if (!cloudOn)
+    return;
+  BYTE buf[6000] = {'P', 'L', 'S', '4'};
+  int size = 5996;
+  if (library::encode(e, buf + 4, size) && size <= 5996)
+    startCloud(L"store suite4", buf, size + 4);
+  else
+    copyText(cloudNotice, L"Could not encode this run.");
 }

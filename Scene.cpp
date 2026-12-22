@@ -8,94 +8,12 @@
 #include <math.h>
 #include "Scene.h"
 
-// A signed-distance scene in world space. The camera orbits the kinetic
-// sculpture. A second ray traces the reflection on the tiled obsidian floor.
-static const char *hlsl = R"HLSL(
-cbuffer View:register(b0){float clockTime;float width;float height;float unused;};
-float4 vs(uint v:SV_VertexID):SV_Position{
- return float4(v==1?3:-1,v==2?3:-1,0,1);
-}
-float2 twist(float2 p,float a){float c=cos(a),s=sin(a);return float2(p.x*c-p.y*s,p.x*s+p.y*c);}
-float2 objectAt(float3 p){
- p.y-=1.88;
- float2 best=float2(length(p)-.52,1.);
- float3 q=p;
- q.xz=twist(q.xz,clockTime*.54);q.yz=twist(q.yz,.45);
- float d=length(float2(length(q.xy)-.98,q.z))-.073;
- if(d<best.x)best=float2(d,2.);
- q=p;q.xy=twist(q.xy,-clockTime*.39);q.yz=twist(q.yz,1.06);
- d=length(float2(length(q.xy)-1.31,q.z))-.052;
- if(d<best.x)best=float2(d,3.);
- q=p;q.xz=twist(q.xz,-clockTime*.32);q.yz=twist(q.yz,-.32);
- d=length(float2(length(q.xy)-1.66,q.z))-.038;
- if(d<best.x)best=float2(d,4.);
- return best;
-}
-float3 normalAt(float3 p){
- float2 h=float2(.001,0);
- return normalize(float3(objectAt(p+h.xyy).x-objectAt(p-h.xyy).x,
- objectAt(p+h.yxy).x-objectAt(p-h.yxy).x,objectAt(p+h.yyx).x-objectAt(p-h.yyx).x));
-}
-float3 sky(float3 d){
- float3 sun=normalize(float3(-.6,.19,1));
- float glow=saturate(dot(d,sun));
- float3 c=lerp(float3(.68,.23,.24),float3(.014,.019,.065),saturate(d.y*3+.08));
- c+=float3(1,.56,.21)*(pow(glow,25)*.65+smoothstep(.992,.993,glow)*2.8);
- float2 p=floor(d.xy*530);
- c+=step(.9983,frac(sin(dot(p,float2(127.1,311.7)))*43758.54))*saturate(d.y*3);
- return c;
-}
-float3 trace(float3 origin,float3 ray,float limit,out bool hit){
- hit=false;
- float t=max(0.,length(origin-float3(0,1.88,0))-1.78);
- float lightSum=0;
- [loop]for(int i=0;i<78;i++){
- if(t>limit||t>20)break;
- float3 p=origin+t*ray;
- float2 m=objectAt(p);
- lightSum+=.00016/(.004+m.x*m.x);
- if(m.x<.001){hit=true;
- float3 n=normalAt(p);
- float3 l=normalize(float3(-.6,.8,-.4));
- float3 base=m.y<1.5?float3(1,.21,.034):m.y<2.5?float3(.18,.95,.79):m.y<3.5?float3(.99,.48,.14):float3(.45,.42,1.);
- float rim=pow(1.-saturate(dot(-ray,n)),2.8);
- float3 r=reflect(ray,n);
- float3 c=base*(.13+.82*saturate(dot(n,l))+rim*1.45)+.47*sky(r)+pow(saturate(dot(r,l)),46)*1.8;
- if(m.y<1.5)c+=float3(1.6,.55,.07)*(.8+.25*sin(41.*p.y+clockTime*4.));
- return c+lightSum*base*.52;
- }
- t+=m.x;
- }
- return sky(ray)+float3(.29,.67,.95)*lightSum*.36;
-}
-float4 ps(float4 pixel:SV_Position):SV_Target{
- float2 uv=(2*pixel.xy-float2(width,height))/height;uv.y=-uv.y;
- float a=.66*sin(clockTime*.43);
- float3 eye=float3(5.3*sin(a),1.65+.6*cos(clockTime*.7),-5.3*cos(a));
- float3 f=normalize(float3(0,1.67,0)-eye),r=normalize(cross(float3(0,1,0),f)),up=cross(f,r);
- float3 d=normalize(f*1.62+uv.x*r+uv.y*up);
- float t=d.y<-.001?-eye.y/d.y:1000;
- bool hit,mirror;float3 c=trace(eye,d,t,hit);
- if(!hit&&t<46.){
- float3 p=eye+t*d;
- float2 g=abs(frac(p.xz*.64+.5)-.5);
- float grid=1.-smoothstep(.001,.006+t*.0004,min(g.x,g.y));
- float3 surface=trace(p,reflect(d,float3(0,1,0)),20,mirror)*float3(.3,.39,.58);
- surface+=float3(.09,.62,.57)*grid*exp(-t*.12)+float3(.17,.042,.02)*exp(-length(p.xz));
- c=lerp(surface,c,smoothstep(14.,46.,t));
- }
- c*=1.-.12*dot(uv,uv);
- return float4(pow(saturate(c/(1.+c)),1./2.2),1);
-}
-)HLSL";
-template <class T> struct Com {
-  T *p = nullptr;
-  T *operator->() { return p; }
-  ~Com() {
-    if (p)
-      p->Release();
-  }
-};
+#include "src/graphics/Eclipse.h"
+#include "src/graphics/FrameStats.h"
+#include "src/graphics/Resources.h"
+
+namespace {
+using orbit::Com;
 struct Module {
   HMODULE h;
   ~Module() {
@@ -124,30 +42,14 @@ struct Preview {
       CloseHandle(event);
   }
 };
-static int compareMs(const void *a, const void *b) {
-  double x = *(double *)a, y = *(double *)b;
-  return (x > y) - (x < y);
-}
-static void stats(SceneReport &r) {
-  auto copy = (double *)malloc(sizeof(double) * r.frames);
-  if (!copy)
-    return;
-  double total = 0;
-  for (int i = 0; i < r.frames; i++) {
-    copy[i] = r.ms[i];
-    total += copy[i];
+static void pump() {
+  MSG msg;
+  while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessage(&msg);
   }
-  qsort(copy, r.frames, sizeof(double), compareMs);
-  r.mean = total / r.frames;
-  r.fps = 1000 / r.mean;
-  int n = (r.frames + 99) / 100;
-  double worst = 0;
-  for (int i = 0; i < n; i++)
-    worst += copy[r.frames - 1 - i];
-  r.low = 1000 * n / worst;
-  r.slow = copy[(r.frames * 99 - 1) / 100];
-  free(copy);
 }
+} // namespace
 #define CHECK(expr)                                                                                \
   do {                                                                                             \
     HRESULT hr = (expr);                                                                           \
@@ -158,6 +60,25 @@ static void stats(SceneReport &r) {
     }                                                                                              \
   } while (0)
 bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
+  // Keep inputs, clear all outputs including a previous successful run. Avoid
+  // placing a second 512 KiB report on a worker thread's limited stack.
+  r.frames = r.stutters = 0;
+  r.fps = r.mean = r.low = r.low01 = r.p50 = r.p95 = r.slow = r.p999 = r.gpuMs = r.cpuMs =
+      r.vramMiB = r.peak = r.elapsed = 0;
+  r.adapter[0] = 0;
+  memset(r.ms, 0, sizeof(r.ms));
+  if (!stop || !orbit::validTarget(r.width, r.height, r.quality)) {
+    wcscpy(r.status, L"Invalid Orbit render settings.");
+    return false;
+  }
+  auto stopped = [&]() {
+    if (!InterlockedCompareExchange(stop, 0, 0))
+      return false;
+    wcscpy(r.status, L"Stopped. Run again for a full result.");
+    return true;
+  };
+  if (stopped())
+    return false;
   Module lib{LoadLibraryExW(L"d3d12.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)},
       compiler{LoadLibraryExW(L"d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32)};
   wcscpy(r.status, L"DirectX 12, the shader compiler or a compatible GPU is unavailable.");
@@ -170,11 +91,21 @@ bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
   if (!create || !serialize || !compile)
     return false;
   const wchar_t *stage = L"Shader compilation";
-  Com<ID3DBlob> vs, ps, blob;
-  CHECK(compile(hlsl, strlen(hlsl), NULL, NULL, NULL, "vs", "vs_5_0",
-                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs.p, NULL));
-  CHECK(compile(hlsl, strlen(hlsl), NULL, NULL, NULL, "ps", "ps_5_0",
-                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps.p, NULL));
+  Com<ID3DBlob> vs, ps, glintVS, glintPS, blob;
+  auto shader = [&](const char *entry, const char *target, ID3DBlob **out) {
+    return compile(orbit::eclipse, sizeof(orbit::eclipse) - 1, NULL, NULL, NULL, entry, target,
+                   D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, NULL);
+  };
+  CHECK(shader("vs", "vs_5_0", &vs.p));
+  CHECK(shader("ps", "ps_5_0", &ps.p));
+  if (stopped())
+    return false;
+  CHECK(shader("particleVS", "vs_5_0", &glintVS.p));
+  CHECK(shader("particlePS", "ps_5_0", &glintPS.p));
+  auto gpu = static_cast<IDXGIAdapter1 *>(adapter);
+  DXGI_ADAPTER_DESC1 info{};
+  if (SUCCEEDED(gpu->GetDesc1(&info)))
+    lstrcpynW(r.adapter, info.Description, 160);
   stage = L"Device creation";
   Preview preview;
   Com<ID3D12Device> dev;
@@ -183,13 +114,25 @@ bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
   D3D12_COMMAND_QUEUE_DESC q = {};
   CHECK(dev->CreateCommandQueue(&q, IID_PPV_ARGS(&queue.p)));
   stage = L"Pipeline creation";
-  D3D12_ROOT_PARAMETER param = {};
-  param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-  param.Constants.Num32BitValues = 4;
-  param.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+  D3D12_ROOT_PARAMETER params[2]{};
+  params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  params[0].Constants.Num32BitValues = 4;
+  params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+  params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+  params[1].DescriptorTable = {1, &range};
+  params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+  D3D12_STATIC_SAMPLER_DESC sampler{};
+  sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+  sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+  sampler.MaxAnisotropy = 1;
+  sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+  sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
   D3D12_ROOT_SIGNATURE_DESC root = {};
-  root.NumParameters = 1;
-  root.pParameters = &param;
+  root.NumParameters = 2;
+  root.pParameters = params;
+  root.NumStaticSamplers = 1;
+  root.pStaticSamplers = &sampler;
   CHECK(serialize(&root, D3D_ROOT_SIGNATURE_VERSION_1, &blob.p, NULL));
   Com<ID3D12RootSignature> sig;
   CHECK(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
@@ -215,6 +158,20 @@ bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
   pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
   pd.SampleDesc.Count = 1;
   CHECK(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&state.p)));
+  Com<ID3D12PipelineState> glints;
+  pd.VS = {glintVS->GetBufferPointer(), glintVS->GetBufferSize()};
+  pd.PS = {glintPS->GetBufferPointer(), glintPS->GetBufferSize()};
+  blend.BlendEnable = TRUE;
+  blend.DestBlend = D3D12_BLEND_ONE;
+  CHECK(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&glints.p)));
+  stage = L"Texture allocation";
+  orbit::Grain grain;
+  CHECK(grain.setup(dev.p));
+  constexpr size_t capacity = sizeof(r.ms) / sizeof(r.ms[0]);
+  orbit::Timer timer;
+  timer.setup(dev.p, queue.p, capacity);
+  if (stopped())
+    return false;
   stage = L"Render window";
   WNDCLASSW wc = {};
   wc.lpfnWndProc = viewProc;
@@ -222,18 +179,31 @@ bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
   wc.hInstance = GetModuleHandle(NULL);
   wc.hCursor = LoadCursor(NULL, IDC_ARROW);
   RegisterClassW(&wc);
-  int ww = (int)fmin(
-      1280., fmin(GetSystemMetrics(SM_CXSCREEN) * .86, GetSystemMetrics(SM_CYSCREEN) * 1.42));
-  RECT rect = {0, 0, ww, ww * 9 / 16};
-  DWORD style = WS_CAPTION | WS_SYSMENU;
-  AdjustWindowRect(&rect, style, FALSE);
-  preview.window = CreateWindowW(wc.lpszClassName, L"Orbit   /   Warming up    •    Esc to stop",
-                                 style, CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
-                                 rect.bottom - rect.top, NULL, NULL, wc.hInstance, (void *)stop);
+  MONITORINFO monitor{sizeof(MONITORINFO)};
+  if (!GetMonitorInfoW(MonitorFromWindow(r.owner, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
+    wcscpy(r.status, L"Cannot locate the selected display.");
+    return false;
+  }
+  RECT area = r.fullscreen ? monitor.rcMonitor : monitor.rcWork;
+  int w = area.right - area.left, h = area.bottom - area.top;
+  DWORD style = WS_POPUP;
+  RECT rect = {0, 0, w, h};
+  if (!r.fullscreen) {
+    double scale = fmin(1., fmin(.88 * w / r.width, .84 * h / r.height));
+    rect.right = (LONG)(r.width * scale);
+    rect.bottom = (LONG)(r.height * scale);
+    style = WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRect(&rect, style, FALSE);
+  }
+  int ww = rect.right - rect.left, wh = rect.bottom - rect.top;
+  preview.window = CreateWindowW(wc.lpszClassName, L"Orbit  /  Eclipse     •     Esc to stop",
+                                 style, area.left + (w - ww) / 2, area.top + (h - wh) / 2, ww, wh,
+                                 NULL, NULL, wc.hInstance, (void *)stop);
   if (!preview.window) {
     wcscpy(r.status, L"Cannot create the render window.");
     return false;
   }
+  stage = L"Swap chain allocation";
   Com<IDXGIFactory2> factory;
   CHECK(((IDXGIAdapter1 *)adapter)->GetParent(IID_PPV_ARGS(&factory.p)));
   DXGI_SWAP_CHAIN_DESC1 desc = {};
@@ -271,8 +241,10 @@ bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
   CHECK(list->Close());
   CHECK(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence.p)));
   preview.event = CreateEvent(NULL, FALSE, FALSE, NULL);
-  if (!preview.event)
+  if (!preview.event) {
+    wcscpy(r.status, L"Unable to create a GPU completion event.");
     return false;
+  }
   stage = L"Rendering";
   ShowWindow(preview.window, SW_SHOWNORMAL);
   D3D12_VIEWPORT vp = {0, 0, (float)r.width, (float)r.height, 0, 1};
@@ -284,27 +256,32 @@ bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
     QueryPerformanceCounter(&t);
     return t.QuadPart / (double)hz.QuadPart;
   };
-  double start = sec(), prev = start, caption = start;
+  double start = sec(), prev = start, cpuTotal = 0;
   bool warm = true;
   UINT64 frame = 0;
-  while (r.frames < 65536) {
-    MSG msg;
-    while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
-      TranslateMessage(&msg);
-      DispatchMessage(&msg);
-    }
-    if (InterlockedCompareExchange(stop, 0, 0)) {
-      wcscpy(r.status, L"Stopped. Run again for a full result.");
+  for (;;) {
+    pump();
+    if (stopped())
+      return false;
+    if (IsIconic(preview.window)) {
+      wcscpy(r.status, L"Orbit was minimized. Run again with the scene visible.");
       return false;
     }
+    if ((size_t)r.frames >= capacity) {
+      wcscpy(r.status, L"Frame buffer full before 15 seconds. Increase quality or resolution.");
+      return false;
+    }
+    double cpuStart = sec();
     UINT i = swap->GetCurrentBackBufferIndex();
     CHECK(alloc->Reset());
     CHECK(list->Reset(alloc.p, state.p));
     list->SetGraphicsRootSignature(sig.p);
+    grain.bind(list.p, frame == 0);
+    timer.begin(list.p);
     list->RSSetViewports(1, &vp);
     list->RSSetScissorRects(1, &scissor);
-    float params[4] = {(float)(prev - start), (float)r.width, (float)r.height, 0};
-    list->SetGraphicsRoot32BitConstants(0, 4, params, 0);
+    float constants[4] = {(float)(prev - start), (float)r.width, (float)r.height, (float)r.quality};
+    list->SetGraphicsRoot32BitConstants(0, 4, constants, 0);
     D3D12_RESOURCE_BARRIER bar = {};
     bar.Transition.pResource = buffers[i].p;
     bar.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
@@ -313,40 +290,67 @@ bool renderScene(void *adapter, volatile LONG *stop, SceneReport &r) {
     list->OMSetRenderTargets(1, targets + i, FALSE, NULL);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     list->DrawInstanced(3, 1, 0, 0);
+    list->SetPipelineState(glints.p);
+    list->DrawInstanced(6, r.quality == 1 ? 256 : r.quality == 2 ? 4096 : 1024, 0, 0);
+    timer.end(list.p, r.frames);
     bar.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
     bar.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     list->ResourceBarrier(1, &bar);
     CHECK(list->Close());
     ID3D12CommandList *lists[] = {list.p};
     queue->ExecuteCommandLists(1, lists);
+    double submitted = sec();
     HRESULT presented = swap->Present(0, 0);
     CHECK(queue->Signal(fence.p, ++frame));
     CHECK(fence->SetEventOnCompletion(frame, preview.event));
-    if (WaitForSingleObject(preview.event, 10000) != WAIT_OBJECT_0) {
-      wcscpy(r.status, L"The GPU did not complete a frame in time.");
-      return false;
+    // Drain in-flight writes before destroying resources. Dispatch Escape and
+    // close messages while waiting, even on very slow renderers.
+    for (;;) {
+      DWORD wait =
+          MsgWaitForMultipleObjectsEx(1, &preview.event, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      if (wait == WAIT_OBJECT_0)
+        break;
+      CHECK(dev->GetDeviceRemovedReason());
+      if (wait == WAIT_OBJECT_0 + 1)
+        pump();
+      if (wait == WAIT_FAILED || sec() - submitted > 10.) {
+        wcscpy(r.status, L"GPU timeout. Check the driver or reduce scene settings.");
+        return false;
+      }
     }
     CHECK(presented);
     CHECK(dev->GetDeviceRemovedReason());
+    if (stopped())
+      return false;
+    if (presented != S_OK) {
+      wcscpy(r.status, L"Presentation interrupted. Keep Orbit visible for the entire capture.");
+      return false;
+    }
     double end = sec();
-    if (!warm)
+    if (warm) {
+      if (end - start >= 1.) {
+        warm = false;
+        start = end;
+      }
+    } else {
+      cpuTotal += submitted - cpuStart;
       r.ms[r.frames++] = (end - prev) * 1000.;
-    if (warm && end - start >= 1) {
-      warm = false;
-      start = end;
+      if (end - start >= 15.)
+        break;
     }
     prev = end;
-    if (!warm && end - start >= 15)
-      break;
-    if (end - caption > .5 && !warm) {
-      wchar_t title[160];
-      swprintf(title, 160, L"Orbit   /   %d × %d    •    %.1f s of 15    •    Esc to stop", r.width,
-               r.height, end - start);
-      SetWindowTextW(preview.window, title);
-      caption = end;
-    }
   }
-  stats(r);
-  wcscpy(r.status, L"Run complete. Frame times include presentation and synchronization.");
-  return r.fps > 0;
+  if (!orbit::summarize(r)) {
+    wcscpy(r.status, L"Could not summarize the frame-time samples.");
+    return false;
+  }
+  r.cpuMs = 1000. * cpuTotal / r.frames;
+  r.gpuMs = timer.average(r.frames);
+  Com<IDXGIAdapter3> memory;
+  DXGI_QUERY_VIDEO_MEMORY_INFO usage{};
+  if (SUCCEEDED(gpu->QueryInterface(IID_PPV_ARGS(&memory.p))) &&
+      SUCCEEDED(memory->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &usage)))
+    r.vramMiB = double(usage.CurrentUsage) / 1048576.;
+  wcscpy(r.status, L"Capture complete. Frame times include presentation and synchronization.");
+  return true;
 }

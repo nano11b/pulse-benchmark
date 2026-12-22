@@ -3,3 +3,7 @@
 *.cpp text eol=lf
 *.h text eol=lf
 *.png binary
+
+*.ico binary
+*.manifest text eol=lf
+*.sh text eol=lf

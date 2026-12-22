@@ -1,0 +1,66 @@
+name: Build and test Pulse
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Install verified Zig 0.13.0
+        shell: pwsh
+        run: |
+          $name = 'zig-windows-x86_64-0.13.0'
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest "https://ziglang.org/download/0.13.0/$name.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158') {
+            throw 'Zig download did not match its pinned SHA-256'
+          }
+          7z x $zip "-o$env:RUNNER_TEMP" -y | Out-Null
+          if ($LASTEXITCODE) { throw 'Zig extraction failed' }
+          Join-Path $env:RUNNER_TEMP $name | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build Windows portable executable
+        shell: cmd
+        run: build.cmd
+      - name: Run Windows fixtures
+        run: python scripts/check.py
+      - name: Verify portable ZIP
+        run: python scripts/package-windows.py
+      - name: Smoke test packaged command-line interface
+        shell: python
+        run: |
+          import subprocess
+          exe = "dist/Pulse-4.0.exe"
+          version = subprocess.run([exe, "--version"], capture_output=True, timeout=30, check=True)
+          if b"4.0.0" not in version.stdout:
+              raise RuntimeError("Wrong or missing version")
+          invalid = subprocess.run([exe, "--run", "--tests", "0"], capture_output=True, timeout=30)
+          if invalid.returncode != 2:
+              raise RuntimeError("Unexpected exit code for invalid test index")
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python3 scripts/check.py
+      - run: go -C cloud/client test ./...
+      - run: npm --prefix cloud test
+      - run: sudo apt-get update && sudo apt-get install -y libepoxy-dev
+      - run: make test
