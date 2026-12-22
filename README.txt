@@ -1,130 +1,71 @@
-Pulse 3.3  |  Windows 10/11 x64
+PULSE BENCHMARK 4.0   |   WINDOWS x64 USER GUIDE
 
-Open the portable executable. It is unsigned. No browser, installation, extra
-runtime or administrator access is required. To build, install Go 1.23+ and Zig 0.13.0 on
-PATH and run build.cmd in this folder. Code uses Win32 and Direct3D directly.
+Start Pulse-4.0.exe directly. No installer is required. If Windows flags the
+unsigned binary, verify its source and use Get-FileHash -Algorithm SHA256
+before deciding whether to run it. The optional Pulse-online.cmd launcher
+uses build\pulse-cloud.exe for update offers only when PULSE_AUTO_UPDATE=1.
 
-Select test cards, select Quick or Extended, then run the benchmark.
-Tab and Space also work. Escape requests cancellation after the current batch.
-Results shows passes and medians. No result files or exports are written.
-Select Cloud off once to opt in to automatic saving on Cloudflare. Select
-Cloud on to turn it off. Without consent, runs stay in memory only.
-Close other workloads and use the same power mode, version and settings for
-comparisons. Scores are relative to your chosen reference.
+PREPARE
+Connect AC power, close background tasks, wait for idle and keep power
+settings and ambient temperature consistent. Dashboard > All details shows
+adapters, platform, firmware and the active volume. Drive health needs
+smartmontools and device access. Unavailable values remain blank or marked.
+Wine and virtual machines may expose synthetic adapter names.
 
-Quick takes one 1-second compute sample. Extended uses three 2-second samples.
-CPU measures double-precision Mandelbrot iterations using one worker or up to
-64 logical processors. Integer mix counts dependent xorshift32 updates on
-the same multi-worker configuration. CPU and memory use warm-up batches.
-GPU measures 64-round float4 shader throughput, including synchronization,
-using the selected hardware DXGI adapter and Direct3D 11 feature level 11.
-Memory uses 64 MiB blocks, single-threaded. Copy counts bytes once. Latency
-uses a randomized chain of dependent loads, one per cache line. Caches matter.
-Lower latency is better. All other metrics favor higher results.
+MEASURE
+Benchmarks lets you toggle whole groups or individual rows. Click a parameter,
+type its value and press Enter. Edits save a Custom profile. Quick measures
+once, Standard three times and Extended five times. Legacy uses earlier
+workloads with current timing and safety checks. See docs/Workloads.md.
+Even disk reads need temporary writes. Check free space and estimated wear.
+Settings > Default test folder persists the selection for future sessions.
+Use F5 for the suite, Esc to stop, Tab and Enter to choose controls, and
+Ctrl+1 through Ctrl+9 to switch pages. Hover over controls for details.
 
-Choose a writable folder on the desired local volume. Each storage pass writes
-and reads an exclusive file (128 MiB Quick, 512 MiB Extended) in 4 MiB blocks
-and performs 128 or 512 random 4 KiB reads and writes at queue depth one.
-The file uses unbuffered write-through I/O and delete-on-close. Allow at least
-32 MiB extra free. Avoid repeated runs on flash storage with limited endurance.
-Hardware caches, sync overhead and filesystem behavior affect measurements.
+3D GRAPHICS
+Choose a GPU, resolution, quality and window mode. Run Orbit and keep the
+scene visible. Compare identical settings only. Use a fresh name for the
+frame CSV. See docs/Orbit.md for warm-up, timing and sample requirements.
 
-Unavailable can indicate driver, allocation, space or filesystem constraints.
-An interrupted run can have fewer samples. Results are for comparison and
-cannot diagnose hardware failure. CPU and GPU names come from the OS.
+MONITOR AND STRESS
+Select a metric, graph range or logical CPU view. Monitoring CSV includes
+phase labels. Libre Hardware Monitor must be running with its WMI provider
+available for optional readings. See docs/Hardware.md. Pulse installs no
+drivers. Missing sensors mean no corresponding thermal cutoff. CPU/GPU
+readings cannot protect DIMMs. Save other work and supervise tests.
+Review the warning and confirm only if safe. Press Esc to stop. Passing a
+stress test cannot guarantee hardware stability.
 
-Monitor samples system CPU and RAM plus process I/O roughly once per second.
-These are Windows counters, not temperature or power sensors. Graphs keep
-one minute in memory. Process I/O includes cached data and non-disk devices.
-History compares each completed run with its immediate predecessor. With
-consent, the app encrypts the timestamp, profile, CPU, GPU, drive letter and
-medians on this device. History restores the last 20 saved runs. The last
-20 Orbit and stress summaries are saved separately. A failed save has no
-local fallback. Existing local results from earlier versions stay untouched.
+REVIEW
+Select rows in Results for samples. Cycle Setup and Metrics for configuration
+and diagnostics. Compare uses a named reference and up to two other runs.
+History searches hardware, dates, names and notes. Select a row to edit or
+favorite it. Choose a metric to graph compatible dated runs. Retention
+applies on insertion and protects favorites. See docs/Scoring.md.
+Import accepts Pulse CSV and JSON. HTML and PNG are presentation formats.
+Hide identity starts on for copies and suite exports. Inspect before sharing.
 
-Orbit  /  DirectX 12
-Open 3D test, choose 1920x1080, 2560x1440 or 3840x2160 and start.
-Orbit renders a procedural 3D sculpture using signed distance fields and
-a second reflection ray in a pixel shader. The render target uses the
-selected resolution even when the window is smaller. A DirectX 12 device
-at feature level 11_0 or above and the Windows shader compiler are required.
-No DXR hardware is required. Keep the window visible. Esc stops the test.
+STORAGE AND PRIVACY
+Local history is off by default. Turning it on saves current runs, including
+imported and restored records, in unencrypted Windows user storage. Turning
+it off preserves existing files. Settings and explicitly saved references
+persist separately. See docs/Library.md for migration and corruption recovery.
 
-The test warms up for one second then captures 15 seconds of frame intervals.
-Each interval includes CPU work, presentation and waiting for GPU completion.
-The window uses Present(0,0). Compositor, driver and display limits may apply.
-Average FPS is total frames divided by capture time. The 1% low uses the
-reciprocal of the mean duration of the slowest 1% of frames (rounded up).
-P99 is the nearest-rank 99th percentile frame time. The chart groups samples
-by peak duration. Compare the same resolution and display setup across runs.
-This measures Orbit's rendering workload and does not predict game FPS.
-Orbit results stay separate from suite history. Only summary data is saved.
+Cloudflare auto-save is independent. Existing consent and the device key
+carry over. With consent, completed suite results and Orbit and stress
+summaries are encrypted locally before upload. Recent suite history restores
+on launch or Settings > Refresh. Method 4 uses a separate encrypted namespace
+with up to 20 records. The helper can also read 3.3 records. History edits
+stay local. There is no offline retry queue. Keep the original Windows
+profile and device key. To erase remote suite history while consent is on,
+run build\pulse-cloud.exe erase-cloud suite4 for 4.0 or replace suite4 with
+suite for 3.3. This permanently deletes those remote records.
 
-Stress & stability
-Select CPU, Memory, GPU or Combined. Click duration to cycle 15 seconds,
-1, 5 or 15 minutes. Click Limit to choose 70–95 °C in 5-degree steps.
-Default is 85 °C. Use a conservative limit for your hardware. Stay present,
-save work first, maintain cooling, and stop with Escape if needed.
-
-Optional temperature monitoring requires Libre Hardware Monitor running
-and publishing Sensor data via its local WMI provider. Pulse does not install
-drivers. It checks the hottest reported reading per CPU or GPU group roughly
-once a second, rounded up, across all adapters. CPU and Memory use the CPU
-group, GPU uses the GPU group and Combined uses both. This does not measure
-DIMM temperature. Pulse requests a stop at the limit, on losing a monitored
-group or if responses stop for over four seconds. A provider can report stale
-or partial values. Missing groups have no automatic protection. Start anyway
-requires your own monitoring. This is not a replacement for hardware thermal
-protection. The limit applies only to the Stress tab workloads.
-
-CPU checks four integer sequences against fixed results on up to 64 workers.
-Memory fills a 128 MiB region with changing address-dependent patterns and
-checks every word. GPU checks a rotating sample of four integer results per
-Direct3D 11 dispatch against a CPU calculation. Combined runs concurrently.
-Errors, cancellation, and incomplete tests are reported separately. Counts
-are cumulative. Percent rate compares the late and early thirds of sampled
-throughput, excluding boundary intervals. Background work and power management
-also affect rate. A slowdown alone cannot diagnose throttling or failure.
-Per-sample logs last only until the next session or run.
-
-Scores  /  comparing PCs
-1. With all four cards enabled, click Quick to switch to Extended. Run all 12
-   tests. Extended takes the median of three samples, Quick takes one.
-2. Open Scores. Each profile keeps its own 1,000-point reference. The first
-   usable run for that profile is pinned unless a reference already exists.
-   On launch Pulse can use the oldest complete run in restored history.
-   To change it, select a run in History and click Set as reference. Stay in
-   History and use View scores to inspect any saved run against that profile.
-3. To compare machines, import a trusted legacy suite CSV from Scores.
-4. Click Test details for individual medians and scores.
-
-A reference result scores 1,000. A higher result is faster on this workload.
-Multiply the measured rate divided by the reference rate by 1,000. For
-latency, divide reference time by measured time instead. Each component uses
-the geometric mean of its test scores. The overall index is the geometric
-mean of the four component scores, weighting them equally. Orbit and stress
-tests do not affect this index. No population rankings or price estimates.
-Results on different references cannot be compared directly.
-
-A group requires all its tests and the overall score requires all 12.
-If an initial reference is partial, run all tests and set the complete run
-as reference from History. Stopped runs do not replace the scored run.
-Changes to references last for the session. The app extracts its embedded
-helper into %LOCALAPPDATA%\PulseBench. The device key is protected with
-Windows DPAPI under %APPDATA%\PulseBenchmark. Losing the key makes the
-saved history unreadable. Protect your Windows profile.
-
-System > Switch GPU cycles through available hardware adapters for the next
-suite, Orbit or GPU stress run. Temperature readings can cover other GPUs.
-System > SMART health uses smartmontools 7+ if installed. The read-only scan
-shows available temperatures, wear and error information. Restricted devices
-may be unavailable. A passing SMART status cannot guarantee a healthy drive.
-
-Orange medians indicate a drop of 10% or more in throughput or a rise of 10% or more in
-latency versus the median of three to five recent comparable local runs.
-Repeat the test to rule out background activity. Spread reflects variation
-within a single Extended run.
-
-The production address and public verification key are built in. Run
-pulse-cloud.exe check from the extracted ZIP to check for updates.
-See cloud/README.md for retention, deletion and update commands.
+TROUBLESHOOTING
+If graphics fail, check hardware acceleration, feature support and drivers.
+For unavailable disk results, select a short writable path with free space.
+For missing readings, check provider access and sensor freshness. If the
+helper fails, close Pulse and check local app data permissions. Pulse refuses
+an extracted helper that differs from its bundled copy. For inconsistent
+results, repeat after cooling and check the Monitoring page. See
+docs/Validation.md for release limitations and docs/CLI.md for automation.

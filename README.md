@@ -1,72 +1,35 @@
-# Pulse Benchmark
+# Pulse Benchmark 4.0
 
-Pulse 3.3 benchmarks Windows 10/11 x64 and Debian amd64. Both ports use the same native CPU and memory workloads. Graphics use DirectX on Windows and OpenGL on Debian. Local benchmarks do not require a connection.
+**Windows 10 and 11 x64 · portable release candidate**  
+Measure CPU, graphics, memory and storage, then compare results against your own hardware. Pulse uses native C++, Win32 and DirectX. The suite works offline without an account or administrator privileges.
 
-[Download Pulse 3.3](https://pulse-benchmark.labspool.workers.dev/) for Windows or Debian. The production address and public update verification key are built in.
+![Pulse dashboard under Wine](docs/dashboard.png)
 
-**Choose Cloud off in the top bar to enable automatic saving.** With consent, completed benchmark runs and Orbit and stress summaries are encrypted on the device and saved only to Cloudflare. The last 20 per type are retained. Choose Cloud on to stop automatic saving. Without consent, or if the service is unavailable, new measurements stay in memory until you exit. No offline queue, result files or local exports are created.
+## First run
 
-- [Debian installation, CLI and build instructions](linux/README.md)
-- [Windows user guide](README.txt)
-- [Optional Cloudflare setup and update signing](cloud/README.md)
+1. Launch **Pulse-4.0.exe**. Check the detected hardware in **Dashboard → All details**. Choose a GPU and a writable local test folder.
+2. Open **Benchmarks**. Select Quick for a trial or Standard for three samples. Review the estimated writes before starting. Deselect Storage to avoid the disk workload.
+3. Choose **Start benchmark**. Press Esc to cancel. Select a measurement in **Results** to inspect individual samples, then **Set reference** to save a named local baseline.
+4. Compare the same workloads before and after a change. A reference scores 1,000. A dash indicates missing or incompatible data. No global rankings are inferred.
 
-![Orbit, the DirectX 12 benchmark, showing a glowing sphere and three rings reflected in a tiled floor](docs/orbit.png)
+![Actual three-pass CPU-only run under Wine](docs/results.png)
 
-## Get started
+## What's new since 3.3
 
-1. Build from source or use the appropriate package. The Windows executable and Debian package are unsigned.
-2. Open **Pulse-3.3.exe** on Windows or **pulse-benchmark** on Debian. Close background workloads, check the selected storage folder and keep your power settings consistent.
-3. Run **Quick** for a single sample or **Extended** for the median of three samples.
-4. Open **Results** to inspect the measurements. Use **Scores** on Windows or **History** on Debian to compare against a reference.
+- Resizable ten-page interface with themes, keyboard controls and a hardware inventory.
+- Independently versioned method 4, synchronized workers, configurable sample windows, verified storage and GPU work, and variability flags.
+- Orbit / Eclipse with DirectX 12 timestamps, frame percentiles, stutter detection and configurable rendering.
+- Per-processor activity, optional sensors, verification counters, configurable stress duty cycle and explicit thermal coverage warnings.
+- Session history, optional local storage, legacy migration, named comparisons, anonymized reports and an offline CLI.
 
-## Using 3.3
+![Orbit / Eclipse rendered under Wine with software Vulkan](docs/orbit-eclipse.png)
 
-- **System** lets you choose a GPU for the next compute, 3D and stress runs. Windows cycles through hardware adapters. Debian lists devices exposed by EGL. The choice lasts for the session.
-- **System → SMART health** reads available drive status, temperatures, power-on hours, NVMe endurance and error counters, or common ATA attributes. Install smartmontools 7+ separately and ensure your user has device access. Pulse neither changes drive settings nor elevates privileges. SMART status cannot predict every failure.
-- **Results** highlights a possible regression when throughput falls by at least 10% or memory latency rises by at least 10% against the median of the last three to five comparable results for that test. Comparisons match CPU and profile, plus GPU for compute or volume for storage. Debian also matches RAM size and worker count. Repeat under similar power and temperature conditions before drawing conclusions.
-- **History → Refresh** retrieves encrypted suite history with this installation’s key. Keep your device key safe. Losing it makes these results unrecoverable. See the [cloud guide](cloud/README.md) for privacy and retention.
+## Documentation
 
-## Tests and reports
+[Windows guide](README.txt) · [Build and packaging](docs/Build.md) · [Command line](docs/CLI.md) · [Workloads](docs/Workloads.md) · [Scoring](docs/Scoring.md) · [Orbit](docs/Orbit.md) · [Hardware and safety](docs/Hardware.md) · [Local files](docs/Library.md) · [Reports](docs/Reports.md) · [Validation and limitations](docs/Validation.md)
 
-| View | What it measures |
-| --- | --- |
-| Overview | Single-thread and multi-thread CPU performance, integer throughput, GPU compute, memory bandwidth and latency, and sequential and random storage I/O |
-| Monitor / System | Live CPU and RAM usage, plus process I/O history on Windows |
-| History | The last 20 completed runs on this PC |
-| 3D test / Orbit | Orbit at 1080p, 1440p or 4K, with average FPS, 1% low FPS and per-frame timing |
-| Stress | CPU calculation checks, memory pattern verification, sampled GPU output checks, or all three together |
-| Scores | Per-test, component and overall indices relative to a measured reference |
+Windows builds use Zig 0.13 and Go. Run `build.cmd` on Windows or `sh scripts/build-windows.sh` on Linux. The GUI embeds the preview, icon, manifest and optional service helper. The executable is unsigned. Check the supplied SHA-256 file before use.
 
-**Reference scores.** A reference scores 1,000. Use **History → Set as reference** on Windows or **Results → Use as reference** on Debian, or import an older Pulse suite CSV. Use the same reference, operating system, graphics API and run profile for both machines. A lower memory latency earns more points. Each component is weighted equally in the overall index, which requires all 12 tests. No population rankings are inferred.
+**Privacy** · New installations keep results in memory unless you enable saving or explicitly create a file or reference. Existing Cloudflare consent carries over. See the guide before enabling local history. The [Debian app](linux/README.md) remains on 3.3. The [Cloudflare service](cloud/README.md) is unchanged.
 
-**Stress testing.** Stay present and press Escape to stop. Temperature cutoffs require compatible Linux hwmon readings or Libre Hardware Monitor WMI readings on Windows. If readings are missing, monitor temperatures independently. Passing a test cannot rule out hardware faults.
-
-**Storage and privacy.** Storage tests write a temporary file of 128 MiB or 512 MiB per pass. This temporary workload contains no saved measurements. Older local files remain untouched. Custom reference selections last for the session.
-
-## Build on Debian
-
-With Go 1.23+, g++, libepoxy-dev, make, dpkg-dev and the GTK dependencies installed, run `make test deb`. The package includes the cloud helper. Use `make` and `linux/pulse.py` to run from a checkout without Go.
-
-## Build for Windows
-
-Install Go 1.23+ and [Zig 0.13.0](https://ziglang.org/download/#release-0.13.0) on your PATH. From the checkout in Windows Command Prompt, run
-
-```bat
-build.cmd
-```
-
-This creates `Pulse-3.3.exe`. A Linux host with Zig 0.13.0 can cross-compile the same Windows target with
-
-```sh
-mkdir -p build
-(cd cloud/client && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../../build/pulse-cloud.exe .)
-tail -n 1 build.cmd | tr -d '\r' | sh
-```
-
-The Windows executable embeds its matching helper. Include the standalone helper and Pulse-online.cmd for command-line use and optional update checks.
-
-For sensor setup, benchmark methodology and interpretation, see the [user guide](README.txt).
-
-## Validation
-
-The Debian runner and desktop have been exercised on Debian 13 with Mesa software rendering. The Windows builds have been exercised under Wine with software graphics. Physical GPU behavior and live temperature readings still need verification on a Windows PC. The stress cutoff logic was checked with simulated readings.
+Screenshots show Wine and software graphics. The hardware strings and measured values illustrate the interface and are unsuitable as hardware references.

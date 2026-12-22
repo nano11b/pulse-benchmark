@@ -7,7 +7,7 @@ Base revision 9fc2dd7. Windows is the release target. Keep Debian and the deploy
 - [x] P1 • Retire fixed-size canvas, scattered navigation, unlabelled actions and separate chart scales. Add keyboard operation, DPI changes, themes, real inventory and a consistent page hierarchy.
 - [x] P0 • Resolve unsynchronized CPU starts and 64-thread cap, verify GPU work and disk reads, measure queue behavior, support cancellation. Fix stale sensor safety and frame truncation. Test without stressing physical devices.
 - [x] P1 • Implement local opt-in history, encrypted sync compatibility, reports, named references, trends, automation and settings. Retain offline operation and separate old and new measurements.
-- [ ] P0 • Run automated tests and Wine scenarios, inspect screenshots, check shutdown, document workloads and residual hardware risks, build from clean tree, hash portable artifacts.
+- [x] P0 • Run automated tests and Wine scenarios, inspect screenshots, check shutdown, document workloads and residual hardware risks, build from clean tree, hash portable artifacts.
 - [ ] External validation • Native Windows 10/11, mixed DPI, multiple adapters, high-core systems, physical GPU timings, storage and guarded stress. See validation checklist before general release.
 
 Changes are integrated in dependency order. Independent subsystems can be tested against the common model before the shell is switched over.

@@ -1,0 +1,9 @@
+# Reading the numbers
+
+Each successful test has one positive observation per pass. Sort the observations. Percentiles interpolate at fractional index p × (n − 1) for p between 0 and 1. Use the median for comparison. The arithmetic mean and sample standard deviation (denominator n − 1) describe the distribution. CV is 100 × standard deviation / mean. At three or more samples CV over 5% flags variability. At five or more, observations beyond either quartile by more than 1.5 interquartile ranges flag outliers. Keep all samples.
+
+Divide the run median by the reference median. For memory latency divide the reference by the run instead. Relative change is 100 × (ratio − 1) percent. Individual points equal 1,000 × ratio. Each component scores 1,000 times the geometric mean of its test ratios. Overall points are the geometric mean of the four component scores. All tests in a component must succeed and overall requires all 12. No imputation. A ratio of 1.20 means 20% higher performance. Scaling divides multi-thread throughput by single-thread throughput. Scheduling, memory contention and hybrid cores limit scaling.
+
+Compare requires identical method, profile, selection, passes, target time, memory configuration and disk parameters. Custom also requires identical CPU worker counts. All-core presets permit different processor counts for hardware comparison. Legacy summaries have unknown worker counts. Their sample distributions cannot be recovered. Orbit and supplemental diagnostics do not contribute to the suite score.
+
+The selected test can flag a 10% or greater throughput drop or latency increase against the median of three to five earlier compatible entries in history order, matching CPU and workers, plus GPU or drive letter when applicable. This heuristic warrants a repeat under controlled conditions. A drive letter cannot identify physical storage across machines.
