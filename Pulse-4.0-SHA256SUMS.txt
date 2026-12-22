@@ -1,0 +1,3 @@
+1f4eeef3e45d9d081b39d950d8b03e8d03d9ecd0b2ed57f17d004bcb6e19de30  Pulse-4.0.exe
+db6006658f86e8fa28ca96c32ea54141447763ff08db3d995ffc3b9c263c2a40  Pulse-4.0-Windows-x64.zip
+847872a849695cd0f0240b682bbee6ea4a33cbaaa8febaf95d91bbdefe7a4ea4  Pulse-4.0-source.zip
